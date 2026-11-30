@@ -1,0 +1,61 @@
+services:
+  db:
+    image: postgis/postgis:15-3.4
+    container_name: cadastral_postgis
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cadastral}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cadastral}
+      POSTGRES_DB: ${POSTGRES_DB:-cadastral_db}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgis_data:/var/lib/postgresql/data
+      - ./backend/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cadastral} -d ${POSTGRES_DB:-cadastral_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    container_name: cadastral_backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cadastral}:${POSTGRES_PASSWORD:-cadastral}@db:5432/${POSTGRES_DB:-cadastral_db}
+      USE_SQLITE_DEV_FALLBACK: "false"
+      SECRET_KEY: ${SECRET_KEY:-change-me-to-a-long-random-secret-key-at-least-32-chars}
+      DATA_DIR: /app/data
+      UPLOAD_DIR: /app/data/uploads
+      OUTPUT_DIR: /app/data/outputs
+      MODEL_DIR: /app/data/models
+      SAM_CHECKPOINT_PATH: /app/data/models/sam_vit_b_01ec64.pth
+      DEFAULT_TARGET_CRS: ${DEFAULT_TARGET_CRS:-EPSG:32643}
+      CORS_ORIGINS: http://localhost:3000,http://localhost:5173
+    ports:
+      - "8000:8000"
+    volumes:
+      - app_data:/app/data
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.frontend
+      args:
+        VITE_API_BASE_URL: /api
+    container_name: cadastral_frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "3000:80"
+
+volumes:
+  postgis_data:
+  app_data:
