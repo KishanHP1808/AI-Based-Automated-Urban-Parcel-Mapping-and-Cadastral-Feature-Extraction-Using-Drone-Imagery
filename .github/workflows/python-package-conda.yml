@@ -34,5 +34,7 @@ jobs:
 
       - name: Test with pytest
         shell: bash -el {0}
+        env:
+          USE_SQLITE_DEV_FALLBACK: "true"
         run: |
-          pytest -v backend/tests/
+          python -m pytest -v backend/tests/

@@ -34,4 +34,4 @@ jobs:
         env:
           USE_SQLITE_DEV_FALLBACK: "true"
         run: |
-          pytest -v backend/tests/
+          python -m pytest -v backend/tests/

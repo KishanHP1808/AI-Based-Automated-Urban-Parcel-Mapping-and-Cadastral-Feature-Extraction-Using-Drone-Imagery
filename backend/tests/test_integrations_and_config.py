@@ -26,9 +26,11 @@ def _login_headers(client: TestClient) -> dict[str, str]:
 def test_env_and_env_example_present_and_clean():
     root = Path(__file__).resolve().parents[2]
     env_example = root / ".env.example"
+    gitignore = root / ".gitignore"
     env_file = root / ".env"
     assert env_example.is_file()
-    assert env_file.is_file()
+    assert gitignore.is_file()
+    assert ".env" in gitignore.read_text(encoding="utf-8").splitlines()
 
     example_text = env_example.read_text(encoding="utf-8")
     assert "POSTGRES_HOST=" in example_text
@@ -36,14 +38,15 @@ def test_env_and_env_example_present_and_clean():
     assert "HF_TOKEN=" in example_text
     assert "ROBOFLOW_API_KEY=" in example_text
     assert "GEE_ENABLED=" in example_text
-    # Ensure .env.example never copies the local active MAPTILER_API_KEY from .env
-    env_mt_line = next(
-        (ln for ln in env_file.read_text(encoding="utf-8").splitlines() if ln.startswith("MAPTILER_API_KEY=")),
-        "",
-    )
-    active_key = env_mt_line.split("=", 1)[1].strip() if "=" in env_mt_line else ""
-    if active_key and not active_key.startswith("your-"):
-        assert active_key not in example_text
+    # Ensure .env.example never copies the local active MAPTILER_API_KEY from .env (when .env exists locally)
+    if env_file.is_file():
+        env_mt_line = next(
+            (ln for ln in env_file.read_text(encoding="utf-8").splitlines() if ln.startswith("MAPTILER_API_KEY=")),
+            "",
+        )
+        active_key = env_mt_line.split("=", 1)[1].strip() if "=" in env_mt_line else ""
+        if active_key and not active_key.startswith("your-"):
+            assert active_key not in example_text
 
 
 def test_postgis_dsn_assembly_and_sqlite_fallback():
