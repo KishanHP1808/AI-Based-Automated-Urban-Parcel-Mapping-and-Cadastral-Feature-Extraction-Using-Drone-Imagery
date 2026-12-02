@@ -1,14 +1,9 @@
 # Environment secrets (keep .env.example tracked)
 .env
-.env.*
-!.env.example
+.env.local
+.env.*.local
 frontend/.env
 frontend/.env.*
-*service-account*.json
-*firebase-adminsdk*.json
-*.pem
-*.key
-secrets/
 
 # Python & Node artifacts
 .venv/
@@ -18,14 +13,10 @@ __pycache__/
 .pytest_cache/
 frontend/node_modules/
 frontend/dist/
-*.tsbuildinfo
 
-# Local runtime DB, generated test bundles & outputs
+# Local runtime DB & generated outputs
 data/dev.db
 data/uploads/
 data/outputs/
-data/smoke_run/
-data/synthetic_test_bundle/
 data/models/*.pth
 data/models/*.joblib
-*.log
