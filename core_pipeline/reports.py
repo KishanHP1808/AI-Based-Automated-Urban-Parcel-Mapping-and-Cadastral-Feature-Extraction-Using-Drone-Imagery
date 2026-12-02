@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from xml.sax.saxutils import escape as xml_escape
 
 import pandas as pd
 from reportlab.lib import colors
@@ -14,6 +15,11 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from .config import LEGAL_DISCLAIMER, BoundaryState
+
+
+def _esc(val: Any) -> str:
+    """Escape XML special characters so arbitrary metadata never breaks ReportLab Paragraph."""
+    return xml_escape("" if val is None else str(val))
 
 
 def _kv_table(rows: List[List[str]], col_widths=(62 * mm, 110 * mm)) -> Table:
@@ -76,10 +82,10 @@ def generate_job_pdf_report(
     hitl = report_data.get("hitl", {})
 
     # 1. Title & Legal Disclaimer
-    story.append(Paragraph("AI-Based Automated Urban Parcel Mapping & Cadastral Feature Extraction Report", title_style))
+    story.append(Paragraph("AI-Based Automated Urban Parcel Mapping &amp; Cadastral Feature Extraction Report", title_style))
     story.append(Paragraph(f"Generated UTC: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}", body_style))
     story.append(Spacer(1, 5))
-    story.append(Paragraph(f"<b>1. LEGAL & SCIENTIFIC GUARDRAIL NOTICE:</b> {LEGAL_DISCLAIMER}", warn_style))
+    story.append(Paragraph(f"<b>1. LEGAL &amp; SCIENTIFIC GUARDRAIL NOTICE:</b> {_esc(LEGAL_DISCLAIMER)}", warn_style))
     story.append(Spacer(1, 6))
 
     # 2. Project & Study Area Metadata
@@ -262,8 +268,8 @@ def generate_job_pdf_report(
     else:
         story.append(
             Paragraph(
-                f"<b>Status:</b> {ev.get('status', 'Unavailable (reference dataset required)')}. "
-                f"Required input: {ev.get('required_file', 'Reference polygon layer')}.",
+                f"<b>Status:</b> {_esc(ev.get('status', 'Unavailable (reference dataset required)'))}. "
+                f"Required input: {_esc(ev.get('required_file', 'Reference polygon layer'))}.",
                 body_style,
             )
         )
@@ -331,8 +337,8 @@ def generate_parcel_pdf_report(
     out.parent.mkdir(parents=True, exist_ok=True)
     styles = getSampleStyleSheet()
     story: List[Any] = [
-        Paragraph(f"Parcel Advisory Record: {parcel_data.get('parcel_id', 'PARCEL')}", styles["Heading1"]),
-        Paragraph(LEGAL_DISCLAIMER, styles["BodyText"]),
+        Paragraph(f"Parcel Advisory Record: {_esc(parcel_data.get('parcel_id', 'PARCEL'))}", styles["Heading1"]),
+        Paragraph(_esc(LEGAL_DISCLAIMER), styles["BodyText"]),
         Spacer(1, 8),
         _kv_table(
             [

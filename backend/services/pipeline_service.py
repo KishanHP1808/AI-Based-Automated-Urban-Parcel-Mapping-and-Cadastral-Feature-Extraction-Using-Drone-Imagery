@@ -13,9 +13,9 @@ import geopandas as gpd
 from pyproj import Transformer
 from shapely import make_valid
 from shapely.geometry import LineString, MultiPolygon, Polygon, mapping
-from shapely.ops import transform as shapely_transform, unary_union
+from shapely.ops import unary_union
 
-from core_pipeline.config import BoundaryState, PipelineConfig, detect_hardware, to_serializable
+from core_pipeline.config import BoundaryState, PipelineConfig, detect_hardware, reproject_geometry, to_serializable
 from core_pipeline.pipeline import run_full_pipeline
 
 from ..db.database import SessionLocal
@@ -447,7 +447,7 @@ def build_leaflet_geojson_bundle(run_id: int, db) -> Dict[str, Any]:
     def _to_wgs84(geom):
         if geom is None or geom.is_empty:
             return None
-        return shapely_transform(transformer.transform, geom)
+        return reproject_geometry(geom, transformer)
 
     def _fc(features: List[Dict[str, Any]]) -> Dict[str, Any]:
         return {"type": "FeatureCollection", "features": features}

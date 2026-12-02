@@ -38,7 +38,16 @@ import { ApplicationTracker } from "./components/ApplicationTracker";
 import { PageHeader } from "./components/CommandPrimitives";
 import { RotatingEarthBackground } from "./components/RotatingEarthBackground";
 import { SchemeFaqSection } from "./components/SchemeFaqSection";
-import { api, getToken, setToken } from "./services/api";
+import { api, AuthResponse, getToken, setToken } from "./services/api";
+import {
+  forgetRememberedAccount,
+  getDeviceMetadata,
+  getDeviceToken,
+  getRememberedAccounts,
+  RememberedAccount,
+  rememberAccountOnDevice,
+  setDeviceToken,
+} from "./services/deviceSession";
 import {
   inspectOfflineStatus,
   OfflineStatus,
@@ -64,10 +73,24 @@ const NAV_ITEMS = [
 
 export function App() {
   const [user, setUser] = useState<any>(null);
+  const [authChecking, setAuthChecking] = useState<boolean>(() =>
+    Boolean(getToken() || getDeviceToken())
+  );
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("analyst@mitvtu.edu.in");
   const [password, setPassword] = useState("cadastral2026");
   const [fullName, setFullName] = useState("");
+  const [rememberDevice, setRememberDevice] = useState(true);
+  const [rememberedAccounts, setRememberedAccounts] = useState<RememberedAccount[]>(() =>
+    getRememberedAccounts()
+  );
+  const [authConfig, setAuthConfig] = useState<{
+    firebase_enabled: boolean;
+    firebase_ready: boolean;
+    auth_backend: string;
+    device_session_expire_days: number;
+    status_message: string;
+  } | null>(null);
   const [authErr, setAuthErr] = useState<string | null>(null);
 
   const [tab, setTab] = useState("dashboard");
@@ -106,6 +129,13 @@ export function App() {
     };
   }, []);
 
+  const handleSelectProject = (p: ProjectDTO | null) => {
+    setActiveProject(p);
+    if (!p || (activeRun && activeRun.project_id !== p.id)) {
+      setActiveRun(null);
+    }
+  };
+
   const refreshProjects = async () => {
     try {
       const list = await api.listProjects();
@@ -115,7 +145,9 @@ export function App() {
       } catch {
         // ignore storage quota
       }
-      if (list.length > 0 && !activeProject) {
+      if (activeProject && !list.some((item) => item.id === activeProject.id)) {
+        handleSelectProject(list[0] || null);
+      } else if (list.length > 0 && !activeProject) {
         setActiveProject(list[0]);
       }
     } catch {
@@ -130,56 +162,136 @@ export function App() {
     }
   };
 
-  useEffect(() => {
-    if (!getToken()) return;
-    api
-      .me()
-      .then(async (u) => {
-        setUser(u);
-        try {
-          localStorage.setItem("cadastral_ai_user_cache", JSON.stringify(u));
-        } catch {
-          // ignore
-        }
-        await refreshProjects();
+  const completeSessionLogin = async (res: AuthResponse) => {
+    setToken(res.access_token);
+    if (res.device_token && res.auto_login_enabled !== false) {
+      setDeviceToken(res.device_token);
+    } else if (res.auto_login_enabled === false) {
+      setDeviceToken(null);
+    }
+    const enrichedUser = {
+      ...res.user,
+      auth_backend: res.auth_backend || "local_db",
+    };
+    setUser(enrichedUser);
+    try {
+      localStorage.setItem("cadastral_ai_user_cache", JSON.stringify(enrichedUser));
+    } catch {
+      // ignore
+    }
+    setRememberedAccounts(
+      rememberAccountOnDevice({
+        email: res.user.email,
+        full_name: res.user.full_name,
+        auth_backend: res.auth_backend,
       })
-      .catch(async (err: any) => {
-        const msg = String(err?.message || "");
-        if (!navigator.onLine || /Failed to fetch|NetworkError|Offline|502|503/i.test(msg)) {
-          const cachedUser = localStorage.getItem("cadastral_ai_user_cache");
-          if (cachedUser) {
-            setUser(JSON.parse(cachedUser));
-            await refreshProjects();
-            return;
+    );
+    await refreshProjects();
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    api.authConfig().then(setAuthConfig).catch(() => {});
+
+    const restoreSession = async () => {
+      const existingToken = getToken();
+      const deviceToken = getDeviceToken();
+      const deviceMeta = getDeviceMetadata();
+
+      if (existingToken) {
+        try {
+          const u = await api.me();
+          if (cancelled) return;
+          setUser(u);
+          try {
+            localStorage.setItem("cadastral_ai_user_cache", JSON.stringify(u));
+          } catch {
+            // ignore
           }
+          setRememberedAccounts(
+            rememberAccountOnDevice({
+              email: u.email,
+              full_name: u.full_name,
+            })
+          );
+          await refreshProjects();
+          setAuthChecking(false);
+          return;
+        } catch (err: any) {
+          const msg = String(err?.message || "");
+          if (!navigator.onLine || /Failed to fetch|NetworkError|Offline|502|503/i.test(msg)) {
+            const cachedUser = localStorage.getItem("cadastral_ai_user_cache");
+            if (cachedUser) {
+              setUser(JSON.parse(cachedUser));
+              await refreshProjects();
+              setAuthChecking(false);
+              return;
+            }
+          }
+          setToken(null);
         }
-        setToken(null);
-      });
+      }
+
+      if (deviceToken) {
+        try {
+          const autoRes = await api.autoLogin({
+            device_id: deviceMeta.device_id,
+            device_token: deviceToken,
+            device_name: deviceMeta.device_name,
+            platform: deviceMeta.platform,
+            browser: deviceMeta.browser,
+          });
+          if (!cancelled) {
+            await completeSessionLogin(autoRes);
+          }
+        } catch {
+          setDeviceToken(null);
+        }
+      }
+      if (!cancelled) {
+        setAuthChecking(false);
+      }
+    };
+
+    restoreSession();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthErr(null);
+    const deviceMeta = getDeviceMetadata();
+    const devicePayload = {
+      ...deviceMeta,
+      remember_device: rememberDevice,
+    };
     try {
       const res =
         authMode === "login"
-          ? await api.login(email, password)
-          : await api.register(email, fullName || "Cadastral Analyst", password);
-      setToken(res.access_token);
-      setUser(res.user);
-      try {
-        localStorage.setItem("cadastral_ai_user_cache", JSON.stringify(res.user));
-      } catch {
-        // ignore
-      }
-      await refreshProjects();
+          ? await api.login(email, password, devicePayload)
+          : await api.register(email, fullName || "Cadastral Analyst", password, devicePayload);
+      await completeSessionLogin(res);
     } catch (ex: any) {
       setAuthErr(ex.message);
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    const deviceMeta = getDeviceMetadata();
+    if (getToken()) {
+      await api
+        .logout({
+          device_id: deviceMeta.device_id,
+          device_name: deviceMeta.device_name,
+          platform: deviceMeta.platform,
+          browser: deviceMeta.browser,
+        })
+        .catch(() => {});
+    }
     setToken(null);
+    setDeviceToken(null);
     localStorage.removeItem("cadastral_ai_user_cache");
     localStorage.removeItem("cadastral_ai_projects_cache");
     setUser(null);
@@ -238,11 +350,31 @@ export function App() {
     );
   }
 
-  if (!user) {
+  if (!user && authChecking) {
     return (
       <div className="relative min-h-screen cadastral-bg flex items-center justify-center p-5 sm:p-8 overflow-hidden">
         <RotatingEarthBackground variant="auth" />
-        <div className="relative z-10 w-full max-w-md rounded-2xl geo-panel p-7 space-y-6">
+        <div className="relative z-10 w-full max-w-md rounded-2xl geo-panel p-7 space-y-3 text-center">
+          <div className="text-[11px] font-mono uppercase tracking-[0.16em] text-[#C49BFF]">
+            Automatic Device Sign-In
+          </div>
+          <h1 className="text-lg font-semibold text-[#F3EFE6]">
+            Restoring Recognized Session...
+          </h1>
+          <p className="text-xs text-[#C9C1B1]">
+            Verifying saved device token ({getDeviceMetadata().device_name}).
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    const currentDeviceMeta = getDeviceMetadata();
+    return (
+      <div className="relative min-h-screen cadastral-bg flex items-center justify-center p-5 sm:p-8 overflow-hidden">
+        <RotatingEarthBackground variant="auth" />
+        <div className="relative z-10 w-full max-w-md rounded-2xl geo-panel p-7 space-y-5">
           <div className="border-b border-[#E9E2D3]/15 pb-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[10px] font-mono text-[#C49BFF] uppercase tracking-[0.16em]">
@@ -270,7 +402,71 @@ export function App() {
             <p className="mt-1.5 text-xs leading-relaxed text-[#C9C1B1]">
               Geospatial Intelligence Platform for Automated Urban Parcel Mapping &amp; Cadastral Feature Extraction Using UAV Orthophotos.
             </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+              <span
+                className={`rounded-full border px-2 py-0.5 ${
+                  authConfig?.auth_backend === "firebase"
+                    ? "border-emerald-500/40 bg-emerald-950/55 text-emerald-300"
+                    : "border-[#8B45F7]/40 bg-[#8B45F7]/20 text-[#C49BFF]"
+                }`}
+              >
+                {authConfig?.auth_backend === "firebase"
+                  ? "Auth DB: Firebase Auth + Firestore"
+                  : "Auth DB: Local DB (Firebase Optional)"}
+              </span>
+              <span className="rounded-full border border-[#E9E2D3]/20 bg-[#263F36]/75 px-2 py-0.5 text-[#E9E2D3]">
+                Device: {currentDeviceMeta.device_name}
+              </span>
+            </div>
           </div>
+
+          {authConfig?.firebase_enabled && !authConfig?.firebase_ready && (
+            <div className="rounded-lg border border-amber-500/45 bg-amber-950/50 px-3 py-2 text-[11px] text-amber-200">
+              {authConfig.status_message}
+            </div>
+          )}
+
+          {rememberedAccounts.length > 0 && authMode === "login" && (
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-mono uppercase tracking-[0.14em] text-[#B8AF9C]">
+                Recent Accounts on This Device
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 max-h-28 overflow-y-auto">
+                {rememberedAccounts.map((acc) => (
+                  <div
+                    key={acc.email}
+                    className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] transition ${
+                      email.toLowerCase() === acc.email.toLowerCase()
+                        ? "border-[#8B45F7]/70 bg-[#8B45F7]/15 text-[#F3EFE6]"
+                        : "border-[#E9E2D3]/15 bg-[#182922]/75 text-[#E9E2D3] hover:border-[#E9E2D3]/35"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmail(acc.email);
+                        setPassword(acc.email === "analyst@mitvtu.edu.in" ? "cadastral2026" : "");
+                      }}
+                      className="flex-1 text-left min-w-0"
+                    >
+                      <div className="font-medium truncate">{acc.full_name}</div>
+                      <div className="font-mono text-[10px] text-[#C9C1B1] truncate">
+                        {acc.email} • {acc.auth_backend === "firebase" ? "Firebase" : "Local"}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      title="Remove from device quick-list"
+                      onClick={() => setRememberedAccounts(forgetRememberedAccount(acc.email))}
+                      className="rounded px-1.5 py-0.5 text-[10px] text-[#B8AF9C] hover:text-red-300"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <form onSubmit={handleAuth} className="space-y-3.5 text-xs">
             {authMode === "register" && (
@@ -307,6 +503,15 @@ export function App() {
                 className="geo-input w-full rounded-lg px-3 py-2.5"
               />
             </div>
+            <label className="flex items-center gap-2 text-[11px] text-[#E9E2D3] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberDevice}
+                onChange={(e) => setRememberDevice(e.target.checked)}
+                className="rounded border-[#E9E2D3]/30 bg-[#182922] accent-[#8B45F7]"
+              />
+              <span>Keep me logged in automatically on this device ({currentDeviceMeta.browser})</span>
+            </label>
             {authErr && (
               <div className="rounded-lg border border-red-500/40 bg-red-950/50 px-3 py-2 text-red-200">
                 {authErr}
@@ -557,7 +762,7 @@ export function App() {
             {tab === "dashboard" && (
               <Dashboard
                 activeProject={activeProject}
-                onSelectProject={setActiveProject}
+                onSelectProject={handleSelectProject}
                 onNavigate={handleSelectNav}
                 onRefreshProjects={refreshProjects}
               />
@@ -566,7 +771,7 @@ export function App() {
               <Projects
                 projects={projects}
                 activeProject={activeProject}
-                onSelectProject={setActiveProject}
+                onSelectProject={handleSelectProject}
                 onRefreshProjects={refreshProjects}
               />
             )}

@@ -91,7 +91,8 @@ export async function inspectOfflineStatus(): Promise<OfflineStatus> {
 export async function refreshSchemesOfflineCache(): Promise<boolean> {
   try {
     const res = await fetch(SCHEME_CATALOG_URL, { cache: "no-store" });
-    if (!res.ok) return false;
+    const ct = res.headers.get("content-type") || "";
+    if (!res.ok || !ct.includes("json")) return false;
     const data = await res.clone().json();
     localStorage.setItem(CATALOG_LOCAL_BACKUP_KEY, JSON.stringify(data));
     if ("caches" in window) {
@@ -113,7 +114,8 @@ export async function loadSchemeCatalog(): Promise<{
 }> {
   try {
     const res = await fetch(SCHEME_CATALOG_URL);
-    if (res.ok) {
+    const ct = res.headers.get("content-type") || "";
+    if (res.ok && ct.includes("json")) {
       const data = (await res.json()) as SchemeCatalogPayload;
       try {
         localStorage.setItem(CATALOG_LOCAL_BACKUP_KEY, JSON.stringify(data));

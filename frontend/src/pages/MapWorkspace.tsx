@@ -53,6 +53,7 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
   const [mergeSelection, setMergeSelection] = useState<string[]>([]);
   const [promptMode, setPromptMode] = useState(false);
   const [splitMode, setSplitMode] = useState(false);
+  const [promptFeature, setPromptFeature] = useState<any>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
   const [bottomTab, setBottomTab] = useState<"attributes" | "explain" | "swipe" | "dsm3d" | "history">("attributes");
@@ -60,26 +61,47 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const loadRunData = async (runId: number) => {
-    const [bundle, hist, dsm] = await Promise.all([
-      api.getMapBundle(runId),
-      api.listEditHistory(runId),
-      api.getDsmGrid(runId, 36).catch(() => null),
-    ]);
-    setMapBundle(bundle);
-    setEditHistory(hist);
-    setDsmData(dsm);
+    try {
+      const [bundle, hist, dsm] = await Promise.all([
+        api.getMapBundle(runId),
+        api.listEditHistory(runId),
+        api.getDsmGrid(runId, 36).catch(() => null),
+      ]);
+      setMapBundle(bundle);
+      setEditHistory(hist);
+      setDsmData(dsm);
+    } catch (e: any) {
+      setStatusMsg(`Failed to load map layers: ${e?.message || "unknown error"}`);
+    }
   };
 
   useEffect(() => {
     if (!activeProject) return;
-    api.listRuns(activeProject.id).then(async (list) => {
-      setRuns(list);
-      const completed = list.find((r) => r.status === "completed") || list[0];
-      if (completed && (!activeRun || activeRun.project_id !== activeProject.id)) {
-        const detailed = await api.getRun(completed.id);
-        onSelectRun(detailed);
-      }
-    });
+    let cancelled = false;
+    setMapBundle(null);
+    setDsmData(null);
+    setEditHistory([]);
+    setSelectedParcel(null);
+    setMergeSelection([]);
+    setPromptFeature(null);
+    setStatusMsg(null);
+    api
+      .listRuns(activeProject.id)
+      .then(async (list) => {
+        if (cancelled) return;
+        setRuns(list);
+        const completed = list.find((r) => r.status === "completed") || list[0];
+        if (completed && (!activeRun || activeRun.project_id !== activeProject.id)) {
+          const detailed = await api.getRun(completed.id);
+          if (!cancelled) onSelectRun(detailed);
+        }
+      })
+      .catch((e: any) => {
+        if (!cancelled) setStatusMsg(`Could not load runs: ${e?.message || "error"}`);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [activeProject?.id]);
 
   useEffect(() => {
@@ -117,26 +139,34 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
   const handleUpdateState = async (newState: string, extra: Record<string, any> = {}) => {
     if (!activeRun || !selectedParcel) return;
     setStatusMsg(null);
-    const updated = await api.patchParcel(activeRun.id, selectedParcel.parcel_code, {
-      boundary_state: newState,
-      notes: notesDraft,
-      action: `set_state_${newState}`,
-      ...extra,
-    });
-    setSelectedParcel((prev: any) => ({ ...prev, ...updated }));
-    await loadRunData(activeRun.id);
-    setStatusMsg(`Updated ${selectedParcel.parcel_code} -> ${newState}`);
+    try {
+      const updated = await api.patchParcel(activeRun.id, selectedParcel.parcel_code, {
+        boundary_state: newState,
+        notes: notesDraft,
+        action: `set_state_${newState}`,
+        ...extra,
+      });
+      setSelectedParcel((prev: any) => ({ ...prev, ...updated }));
+      await loadRunData(activeRun.id);
+      setStatusMsg(`Updated ${selectedParcel.parcel_code} -> ${newState}`);
+    } catch (e: any) {
+      setStatusMsg(`Update error: ${e?.message || "request failed"}`);
+    }
   };
 
   const handleGeometryEdited = async (pcode: string, geomWgs84: any) => {
     if (!activeRun) return;
-    await api.patchParcel(activeRun.id, pcode, {
-      geometry_wgs84: geomWgs84,
-      boundary_state: "manually_verified",
-      action: "vertex_edit",
-    });
-    await loadRunData(activeRun.id);
-    setStatusMsg(`Saved vertex edit for ${pcode} (marked manually_verified).`);
+    try {
+      await api.patchParcel(activeRun.id, pcode, {
+        geometry_wgs84: geomWgs84,
+        boundary_state: "manually_verified",
+        action: "vertex_edit",
+      });
+      await loadRunData(activeRun.id);
+      setStatusMsg(`Saved vertex edit for ${pcode} (marked manually_verified).`);
+    } catch (e: any) {
+      setStatusMsg(`Vertex edit error: ${e?.message || "request failed"}`);
+    }
   };
 
   const handleUndo = async () => {
@@ -152,10 +182,14 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
 
   const handleMerge = async () => {
     if (!activeRun || mergeSelection.length < 2) return;
-    const res = await api.mergeParcels(activeRun.id, mergeSelection, "HITL manual merge");
-    setMergeSelection([]);
-    await loadRunData(activeRun.id);
-    setStatusMsg(`Merged parcels into ${res.parcel_code} (${res.area_sqm} sq.m).`);
+    try {
+      const res = await api.mergeParcels(activeRun.id, mergeSelection, "HITL manual merge");
+      setMergeSelection([]);
+      await loadRunData(activeRun.id);
+      setStatusMsg(`Merged parcels into ${res.parcel_code} (${res.area_sqm} sq.m).`);
+    } catch (e: any) {
+      setStatusMsg(`Merge error: ${e?.message || "request failed"}`);
+    }
   };
 
   const handleSplitLineDrawn = async (lineGeom: any) => {
@@ -177,6 +211,7 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
     if (!activeRun) return;
     try {
       const res = await api.interactiveSegment(activeRun.id, { lat, lon });
+      setPromptFeature(res.feature || null);
       setStatusMsg(
         `AI Prompt Segment (${res.execution_mode}): extracted ${res.area_sqm} sq.m (score ${res.score.toFixed(2)})`
       );
@@ -260,8 +295,13 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
           <select
             value={activeRun?.id || ""}
             onChange={async (e) => {
-              const r = await api.getRun(Number(e.target.value));
-              onSelectRun(r);
+              if (!e.target.value) return;
+              try {
+                const r = await api.getRun(Number(e.target.value));
+                onSelectRun(r);
+              } catch (ex: any) {
+                setStatusMsg(`Could not switch run: ${ex?.message || "unknown error"}`);
+              }
             }}
             className="geo-input rounded-lg px-2.5 py-1 font-mono text-xs"
           >
@@ -360,6 +400,7 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
               mergeSelection={mergeSelection}
               promptMode={promptMode}
               splitMode={splitMode}
+              promptFeature={promptFeature}
               onSelectParcel={handleSelectParcel}
               onToggleMergeParcel={handleToggleMerge}
               onGeometryEdited={handleGeometryEdited}

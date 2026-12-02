@@ -10,11 +10,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from rasterio.transform import Affine
 from shapely.geometry import Polygon, mapping
-from shapely.ops import transform as shapely_transform
 from pyproj import Transformer
 from sqlalchemy.orm import Session
 
-from core_pipeline.config import PipelineConfig
+from core_pipeline.config import PipelineConfig, reproject_geometry
 from core_pipeline.preprocessing import read_rgb_and_transform
 from core_pipeline.segmentation import Segmenter
 from core_pipeline.vectorization import conditional_orthogonalize_polygon
@@ -118,6 +117,19 @@ def start_run(
             detail="GEOREFERENCING_REQUIRED: Orthophoto must be georeferenced with GCPs before running pipeline.",
         )
 
+    for opt_id, opt_label in (
+        (req.legacy_dataset_id, "Legacy cadastral"),
+        (req.dsm_dataset_id, "DSM"),
+        (req.ground_truth_dataset_id, "Ground truth"),
+    ):
+        if opt_id is not None:
+            ds_row = db.query(Dataset).filter(Dataset.id == opt_id, Dataset.project_id == project_id).first()
+            if not ds_row:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"{opt_label} dataset not found in this project.",
+                )
+
     cfg = {**project.config_json, **req.config, "seed": req.seed, "target_crs": project.target_crs}
     run = ProcessingRun(
         project_id=project_id,
@@ -168,6 +180,8 @@ def retry_run(
     run.progress_pct = 0
     run.current_stage = "queued"
     run.error_message = None
+    run.started_at = None
+    run.completed_at = None
     db.commit()
     db.refresh(run)
 
@@ -203,14 +217,14 @@ def interactive_prompt_segment(
 
     if req.lon is not None and req.lat is not None:
         wx, wy = to_proj.transform(req.lon, req.lat)
-        px, py = inv_t * (wx, wy)
+        px, py = inv_t @ (wx, wy)
         point_coords = [(float(px), float(py))]
         point_labels = [1]
     elif req.box_wgs84 and len(req.box_wgs84) == 4:
         wx0, wy0 = to_proj.transform(req.box_wgs84[0], req.box_wgs84[1])
         wx1, wy1 = to_proj.transform(req.box_wgs84[2], req.box_wgs84[3])
-        px0, py0 = inv_t * (wx0, wy0)
-        px1, py1 = inv_t * (wx1, wy1)
+        px0, py0 = inv_t @ (wx0, wy0)
+        px1, py1 = inv_t @ (wx1, wy1)
         box_px = (min(px0, px1), min(py0, py1), max(px0, px1), max(py0, py1))
     else:
         raise HTTPException(status_code=400, detail="Provide lon/lat or box_wgs84.")
@@ -223,11 +237,11 @@ def interactive_prompt_segment(
     if not contours:
         raise HTTPException(status_code=400, detail="No segment contour extracted at prompt location.")
     cnt = max(contours, key=cv2.contourArea)
-    world_pts = [transform * (float(pt[0][0]), float(pt[0][1])) for pt in cnt]
+    world_pts = [transform @ (float(pt[0][0]), float(pt[0][1])) for pt in cnt]
     if len(world_pts) < 3:
         raise HTTPException(status_code=400, detail="Prompted contour has fewer than 3 vertices.")
     poly = conditional_orthogonalize_polygon(Polygon(world_pts).simplify(0.35, preserve_topology=True))
-    poly_wgs = shapely_transform(to_wgs84.transform, poly)
+    poly_wgs = reproject_geometry(poly, to_wgs84)
 
     return {
         "execution_mode": out["execution_mode"],

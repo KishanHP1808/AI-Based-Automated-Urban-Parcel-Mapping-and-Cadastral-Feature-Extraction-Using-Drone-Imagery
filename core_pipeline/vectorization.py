@@ -149,7 +149,7 @@ def extract_centerline_from_mask(
         order.append(nxt)
     if len(order) < 2:
         return None
-    world_pts = [full_transform * (float(pts_px[i, 0]), float(pts_px[i, 1])) for i in order]
+    world_pts = [full_transform @ (float(pts_px[i, 0]), float(pts_px[i, 1])) for i in order]
     line = LineString(world_pts)
     return line.simplify(0.3, preserve_topology=False) if line.length > 0 else None
 
@@ -168,7 +168,7 @@ def _mask_to_polygon(
     u8 = cv2.morphologyEx(u8, cv2.MORPH_CLOSE, kernel, iterations=1)
     u8 = cv2.morphologyEx(u8, cv2.MORPH_OPEN, kernel, iterations=1)
 
-    crop_transform = full_transform * Affine.translation(x0, y0)
+    crop_transform = full_transform @ Affine.translation(x0, y0)
     geoms = []
     for geom_dict, val in shapes(u8, mask=(u8 > 0), transform=crop_transform):
         if int(val) == 1:

@@ -36,32 +36,44 @@ export const Pipeline: React.FC<Props> = ({
   const [error, setError] = useState<string | null>(null);
   const [launching, setLaunching] = useState(false);
 
-  const loadData = async () => {
+  const loadData = async (resetSelection = false) => {
     if (!activeProject) return;
-    const [dsRows, runRows] = await Promise.all([
-      api.listDatasets(activeProject.id),
-      api.listRuns(activeProject.id),
-    ]);
-    setDatasets(dsRows);
-    setRuns(runRows);
+    try {
+      const [dsRows, runRows] = await Promise.all([
+        api.listDatasets(activeProject.id),
+        api.listRuns(activeProject.id),
+      ]);
+      setDatasets(dsRows);
+      setRuns(runRows);
 
-    const firstOrtho = dsRows.find((d) => d.dataset_kind === "orthophoto" && d.georeferenced);
-    const firstLeg = dsRows.find((d) => d.dataset_kind === "legacy_cadastral");
-    const firstDsm = dsRows.find((d) => d.dataset_kind === "dsm");
-    const firstGt = dsRows.find((d) => d.dataset_kind === "ground_truth");
-    if (!orthoId && firstOrtho) setOrthoId(firstOrtho.id);
-    if (!legacyId && firstLeg) setLegacyId(firstLeg.id);
-    if (!dsmId && firstDsm) setDsmId(firstDsm.id);
-    if (!gtId && firstGt) setGtId(firstGt.id);
+      const firstOrtho = dsRows.find((d) => d.dataset_kind === "orthophoto" && d.georeferenced);
+      const firstLeg = dsRows.find((d) => d.dataset_kind === "legacy_cadastral");
+      const firstDsm = dsRows.find((d) => d.dataset_kind === "dsm");
+      const firstGt = dsRows.find((d) => d.dataset_kind === "ground_truth");
+      if (resetSelection) {
+        setOrthoId(firstOrtho ? firstOrtho.id : "");
+        setLegacyId(firstLeg ? firstLeg.id : "");
+        setDsmId(firstDsm ? firstDsm.id : "");
+        setGtId(firstGt ? firstGt.id : "");
+      } else {
+        setOrthoId((prev) => (prev && dsRows.some((d) => d.id === prev) ? prev : firstOrtho?.id ?? ""));
+        setLegacyId((prev) => (prev && dsRows.some((d) => d.id === prev) ? prev : firstLeg?.id ?? ""));
+        setDsmId((prev) => (prev && dsRows.some((d) => d.id === prev) ? prev : firstDsm?.id ?? ""));
+        setGtId((prev) => (prev && dsRows.some((d) => d.id === prev) ? prev : firstGt?.id ?? ""));
+      }
 
-    if (runRows.length > 0 && (!activeRun || activeRun.project_id !== activeProject.id)) {
-      const detailed = await api.getRun(runRows[0].id);
-      onSelectRun(detailed);
+      if (runRows.length > 0 && (!activeRun || activeRun.project_id !== activeProject.id)) {
+        const detailed = await api.getRun(runRows[0].id);
+        onSelectRun(detailed);
+      }
+    } catch (ex: any) {
+      setError(ex?.message || "Failed to load pipeline datasets and runs.");
     }
   };
 
   useEffect(() => {
-    loadData();
+    setError(null);
+    loadData(true);
   }, [activeProject?.id]);
 
   // Poll active run while queued or running
@@ -313,7 +325,7 @@ export const Pipeline: React.FC<Props> = ({
         <div className="lg:col-span-4 geo-panel rounded-2xl p-4 space-y-2.5">
           <div className="flex items-center justify-between text-sm font-semibold text-[#F3EFE6]">
             <span>Run History ({runs.length})</span>
-            <button onClick={loadData} className="text-[#C9C1B1] hover:text-[#F3EFE6]">
+            <button onClick={() => loadData(false)} className="text-[#C9C1B1] hover:text-[#F3EFE6]">
               <RefreshCw className="h-4 w-4" />
             </button>
           </div>

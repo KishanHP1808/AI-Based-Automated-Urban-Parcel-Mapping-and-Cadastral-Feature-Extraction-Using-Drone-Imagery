@@ -111,7 +111,7 @@ def _sample_edge_gradient_support(
     vals: List[float] = []
     for d in np.linspace(0.0, line.length, n_samples):
         pt = line.interpolate(float(d))
-        col, row = inv_t * (pt.x, pt.y)
+        col, row = inv_t @ (pt.x, pt.y)
         r_i = int(round(row))
         c_i = int(round(col))
         if 1 <= r_i < h - 1 and 1 <= c_i < w - 1:

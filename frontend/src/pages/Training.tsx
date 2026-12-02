@@ -12,7 +12,11 @@ export const Training: React.FC = () => {
   const [err, setErr] = useState<string | null>(null);
 
   const loadModels = async () => {
-    setModels(await api.listModels());
+    try {
+      setModels(await api.listModels());
+    } catch (ex: any) {
+      setErr(ex?.message || "Could not load registered classifier models.");
+    }
   };
 
   useEffect(() => {

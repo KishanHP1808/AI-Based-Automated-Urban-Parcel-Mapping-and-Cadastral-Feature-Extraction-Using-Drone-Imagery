@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -117,16 +117,20 @@ def dataset_preview_image(
     dataset_id: int,
     kind: str = Query("original"),  # original | enhanced | edge_map | shadow_map
     token: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db),
 ):
+    raw_token = token
+    if not raw_token and authorization and authorization.lower().startswith("bearer "):
+        raw_token = authorization.split(" ", 1)[1].strip()
+    user = get_user_from_token(raw_token, db)
+    if not user:
+        raise HTTPException(status_code=401, detail="Authentication required for dataset preview.")
+
     ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
     if not ds:
         raise HTTPException(status_code=404, detail="Dataset not found.")
-    if token:
-        user = get_user_from_token(token, db)
-        if not user:
-            raise HTTPException(status_code=401, detail="Invalid preview token.")
-        verify_project_access(ds.project_id, user, db)
+    verify_project_access(ds.project_id, user, db)
 
     file_p = Path(ds.file_path)
     prev_dir = file_p.parent / f"{file_p.stem}_previews"

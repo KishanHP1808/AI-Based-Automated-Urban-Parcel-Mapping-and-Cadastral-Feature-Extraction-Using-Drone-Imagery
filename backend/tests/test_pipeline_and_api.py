@@ -227,6 +227,66 @@ def test_fastapi_end_to_end_workflow():
         assert r_undo.status_code == 200
         assert r_undo.json()["undone"] is True
 
-        # 7. Download PDF & ZIP
+        # 7. Preview image requires authentication
+        ortho_id = ds_by_kind["orthophoto"]
+        assert client.get(f"/api/datasets/{ortho_id}/preview-image").status_code == 401
+        assert client.get(f"/api/datasets/{ortho_id}/preview-image?token={token}").status_code == 200
+
+        # 8. Repeated split creates unique -S2, -S3 codes cleanly
+        geom0 = features[0]["geometry"]
+        coords0 = geom0["coordinates"][0]
+        xs = [pt[0] for pt in coords0]
+        ys = [pt[1] for pt in coords0]
+        minx, maxx = min(xs), max(xs)
+        miny, maxy = min(ys), max(ys)
+        y_cut_1 = miny + (maxy - miny) * 0.50
+
+        r_sp1 = client.post(
+            f"/api/runs/{run_id}/parcels/split",
+            json={
+                "parcel_code": pcode,
+                "cut_line_wgs84": {
+                    "type": "LineString",
+                    "coordinates": [[minx - 0.0005, y_cut_1], [maxx + 0.0005, y_cut_1]],
+                },
+            },
+            headers=headers,
+        )
+        assert r_sp1.status_code == 200
+        assert r_sp1.json()["parcels"][1] == f"{pcode}-S2"
+
+        # Fetch updated parcel A bbox and split again -> unique -S3 suffix
+        r_map_after = client.get(f"/api/runs/{run_id}/map-bundle", headers=headers)
+        feat_a = next(
+            f for f in r_map_after.json()["layers"]["parcels_final"]["features"]
+            if f["properties"]["parcel_code"] == pcode
+        )
+        a_coords = feat_a["geometry"]["coordinates"][0]
+        a_xs = [pt[0] for pt in a_coords]
+        a_ys = [pt[1] for pt in a_coords]
+        a_mid_x = (min(a_xs) + max(a_xs)) / 2.0
+        r_sp2 = client.post(
+            f"/api/runs/{run_id}/parcels/split",
+            json={
+                "parcel_code": pcode,
+                "cut_line_wgs84": {
+                    "type": "LineString",
+                    "coordinates": [[a_mid_x, min(a_ys) - 0.0005], [a_mid_x, max(a_ys) + 0.0005]],
+                },
+            },
+            headers=headers,
+        )
+        assert r_sp2.status_code == 200
+        assert r_sp2.json()["parcels"][1] == f"{pcode}-S3"
+
+        # Verify ReportLab PDF escaping with special characters (&, <, >) via parcel note
+        client.patch(
+            f"/api/runs/{run_id}/parcels/{pcode}",
+            json={"notes": "Owner A & B <verified>"},
+            headers=headers,
+        )
+        assert client.get(f"/api/runs/{run_id}/parcels/{pcode}/report-pdf", headers=headers).status_code == 200
+
+        # 9. Download PDF & ZIP
         assert client.get(f"/api/runs/{run_id}/reports/pdf", headers=headers).status_code == 200
         assert client.get(f"/api/runs/{run_id}/exports/zip", headers=headers).status_code == 200

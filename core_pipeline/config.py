@@ -277,3 +277,15 @@ def to_serializable(obj: Any) -> Any:
     if isinstance(obj, list):
         return [to_serializable(v) for v in obj]
     return obj
+
+
+def reproject_geometry(geom: Any, transformer: Any) -> Any:
+    """Reproject a Shapely geometry via Shapely 2.x vectorized coordinate transform."""
+    if geom is None or geom.is_empty:
+        return geom
+    import shapely
+
+    return shapely.transform(
+        geom,
+        lambda coords: np.column_stack(transformer.transform(coords[:, 0], coords[:, 1])) if len(coords) else coords,
+    )

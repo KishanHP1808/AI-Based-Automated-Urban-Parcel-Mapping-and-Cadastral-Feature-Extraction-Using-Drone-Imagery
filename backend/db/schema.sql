@@ -27,6 +27,41 @@ CREATE TABLE IF NOT EXISTS users (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS device_sessions (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    device_id VARCHAR(128) NOT NULL,
+    device_token_hash VARCHAR(128) NOT NULL,
+    device_name VARCHAR(255) NOT NULL,
+    platform VARCHAR(128),
+    browser VARCHAR(128),
+    user_agent TEXT,
+    ip_address VARCHAR(64),
+    auth_provider VARCHAR(32) NOT NULL DEFAULT 'local',
+    firebase_uid VARCHAR(128),
+    auto_login_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    revoked BOOLEAN NOT NULL DEFAULT FALSE,
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS login_history (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    email VARCHAR(255) NOT NULL,
+    device_id VARCHAR(128) NOT NULL,
+    device_name VARCHAR(255) NOT NULL,
+    platform VARCHAR(128),
+    browser VARCHAR(128),
+    ip_address VARCHAR(64),
+    event_type VARCHAR(32) NOT NULL,
+    auth_backend VARCHAR(32) NOT NULL DEFAULT 'local_db',
+    firebase_uid VARCHAR(128),
+    success BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS projects (
     id SERIAL PRIMARY KEY,
     owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -313,6 +348,12 @@ CREATE TABLE IF NOT EXISTS export_files (
     manifest_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX IF NOT EXISTS idx_device_sessions_user_id ON device_sessions (user_id);
+CREATE INDEX IF NOT EXISTS idx_device_sessions_device_id ON device_sessions (device_id);
+CREATE INDEX IF NOT EXISTS idx_device_sessions_token_hash ON device_sessions (device_token_hash);
+CREATE INDEX IF NOT EXISTS idx_login_history_user_id ON login_history (user_id);
+CREATE INDEX IF NOT EXISTS idx_login_history_device_id ON login_history (device_id);
 
 -- Spatial GIST Indexes
 CREATE INDEX IF NOT EXISTS idx_parcel_blocks_geom ON parcel_blocks USING GIST (geom);

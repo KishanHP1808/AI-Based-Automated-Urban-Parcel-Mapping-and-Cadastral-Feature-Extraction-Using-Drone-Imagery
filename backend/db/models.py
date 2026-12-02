@@ -80,6 +80,51 @@ class User(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     projects = relationship("Project", back_populates="owner", cascade="all, delete-orphan")
+    devices = relationship("DeviceSession", back_populates="user", cascade="all, delete-orphan")
+    login_events = relationship("LoginHistory", back_populates="user", cascade="all, delete-orphan")
+
+
+class DeviceSession(Base):
+    __tablename__ = "device_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id = Column(String(128), nullable=False, index=True)
+    device_token_hash = Column(String(128), nullable=False, index=True)
+    device_name = Column(String(255), nullable=False)
+    platform = Column(String(128))
+    browser = Column(String(128))
+    user_agent = Column(Text)
+    ip_address = Column(String(64))
+    auth_provider = Column(String(32), nullable=False, default="local")
+    firebase_uid = Column(String(128))
+    auto_login_enabled = Column(Boolean, nullable=False, default=True)
+    revoked = Column(Boolean, nullable=False, default=False)
+    last_seen_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    user = relationship("User", back_populates="devices")
+
+
+class LoginHistory(Base):
+    __tablename__ = "login_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    email = Column(String(255), nullable=False)
+    device_id = Column(String(128), nullable=False, index=True)
+    device_name = Column(String(255), nullable=False)
+    platform = Column(String(128))
+    browser = Column(String(128))
+    ip_address = Column(String(64))
+    event_type = Column(String(32), nullable=False)
+    auth_backend = Column(String(32), nullable=False, default="local_db")
+    firebase_uid = Column(String(128))
+    success = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    user = relationship("User", back_populates="login_events")
 
 
 class Project(Base):

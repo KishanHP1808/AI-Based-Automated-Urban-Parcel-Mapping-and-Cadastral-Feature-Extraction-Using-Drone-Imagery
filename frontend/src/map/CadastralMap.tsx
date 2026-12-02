@@ -29,6 +29,7 @@ interface Props {
   mergeSelection: string[];
   promptMode: boolean;
   splitMode: boolean;
+  promptFeature?: any | null;
   onSelectParcel: (parcelProps: any) => void;
   onToggleMergeParcel: (parcelCode: string) => void;
   onGeometryEdited: (parcelCode: string, geojsonGeom: any) => void;
@@ -192,6 +193,7 @@ export const CadastralMap: React.FC<Props> = ({
   mergeSelection,
   promptMode,
   splitMode,
+  promptFeature,
   onSelectParcel,
   onToggleMergeParcel,
   onGeometryEdited,
@@ -202,7 +204,41 @@ export const CadastralMap: React.FC<Props> = ({
   const mapRef = useRef<L.Map | null>(null);
   const layersRef = useRef<Record<string, L.Layer>>({});
   const orthoRef = useRef<L.ImageOverlay | null>(null);
+  const promptLayerRef = useRef<L.Layer | null>(null);
   const baseLayerRef = useRef<L.Layer | null>(null);
+  const lastFittedKeyRef = useRef<string | null>(null);
+
+  const callbacksRef = useRef({
+    onSelectParcel,
+    onToggleMergeParcel,
+    onGeometryEdited,
+  });
+  callbacksRef.current = {
+    onSelectParcel,
+    onToggleMergeParcel,
+    onGeometryEdited,
+  };
+
+  const selectionRef = useRef({ selectedParcelCode, mergeSelection });
+  selectionRef.current = { selectedParcelCode, mergeSelection };
+
+  const opacityRef = useRef(orthophotoOpacity);
+  opacityRef.current = orthophotoOpacity;
+
+  const styleParcelFeature = (feat: any) => {
+    const state = (feat?.properties?.boundary_state || "ai_detected") as BoundaryState;
+    const meta = BOUNDARY_STATE_META[state] || BOUNDARY_STATE_META.ai_detected;
+    const pcode = feat?.properties?.parcel_code;
+    const { selectedParcelCode: selCode, mergeSelection: mergeList } = selectionRef.current;
+    const isSelected = pcode === selCode || mergeList.includes(pcode);
+    return {
+      color: isSelected ? "#facc15" : meta.color,
+      weight: isSelected ? 3.5 : 2.2,
+      dashArray: meta.dashed ? "6, 6" : undefined,
+      fillColor: meta.color,
+      fillOpacity: isSelected ? 0.35 : 0.18,
+    };
+  };
 
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [maptilerAvailable, setMaptilerAvailable] = useState(false);
@@ -391,24 +427,31 @@ export const CadastralMap: React.FC<Props> = ({
       const url = `${API_BASE}${mapBundle.orthophoto_preview_url.replace(/^\/api/, "")}${
         jwt ? `?token=${encodeURIComponent(jwt)}` : ""
       }`;
-      orthoRef.current = L.imageOverlay(url, bounds, { opacity: orthophotoOpacity, interactive: false }).addTo(map);
+      orthoRef.current = L.imageOverlay(url, bounds, {
+        opacity: opacityRef.current,
+        interactive: false,
+        pmIgnore: true,
+      } as any).addTo(map);
     }
 
     const gjLayers = mapBundle.layers || {};
 
-    // 1. Legacy Existing Cadastral (Grey)
+    // 1. Legacy Existing Cadastral (Grey, non-editable overlay)
     if (visibility.legacyCadastral && gjLayers.parcels_existing_cadastral) {
-      layersRef.current.legacy = L.geoJSON(gjLayers.parcels_existing_cadastral, {
+      const opts: L.GeoJSONOptions & { pmIgnore?: boolean } = {
+        pmIgnore: true,
         style: { color: "#6b7280", weight: 2, fillOpacity: 0.08 },
         onEachFeature: (feat, lyr) => {
           lyr.bindTooltip(`Legacy: ${feat.properties?.parcel_code}`, { sticky: true });
         },
-      }).addTo(map);
+      };
+      layersRef.current.legacy = L.geoJSON(gjLayers.parcels_existing_cadastral, opts).addTo(map);
     }
 
-    // 2. Auto-Adjusted (Orange)
+    // 2. Auto-Adjusted (Orange, non-editable overlay)
     if (visibility.autoAdjusted && gjLayers.parcels_auto_adjusted) {
-      layersRef.current.adjusted = L.geoJSON(gjLayers.parcels_auto_adjusted, {
+      const opts: L.GeoJSONOptions & { pmIgnore?: boolean } = {
+        pmIgnore: true,
         style: { color: "#f97316", weight: 2, fillOpacity: 0.1 },
         onEachFeature: (feat, lyr) => {
           lyr.bindTooltip(
@@ -416,12 +459,14 @@ export const CadastralMap: React.FC<Props> = ({
             { sticky: true }
           );
         },
-      }).addTo(map);
+      };
+      layersRef.current.adjusted = L.geoJSON(gjLayers.parcels_auto_adjusted, opts).addTo(map);
     }
 
-    // 3. Land Features (buildings, roads, trees)
+    // 3. Land Features (buildings, roads, trees — non-editable overlay)
     if (visibility.landFeatures && gjLayers.land_features) {
-      layersRef.current.features = L.geoJSON(gjLayers.land_features, {
+      const opts: L.GeoJSONOptions & { pmIgnore?: boolean } = {
+        pmIgnore: true,
         style: (feat) => {
           const cls = feat?.properties?.land_class;
           const color =
@@ -437,25 +482,14 @@ export const CadastralMap: React.FC<Props> = ({
         onEachFeature: (feat, lyr) => {
           lyr.bindTooltip(`${feat.properties?.land_class} (${Math.round((feat.properties?.rf_confidence || 0) * 100)}%)`);
         },
-      }).addTo(map);
+      };
+      layersRef.current.features = L.geoJSON(gjLayers.land_features, opts).addTo(map);
     }
 
     // 4. Parcels Final (Editable HITL layer with 5 Boundary States)
     if (visibility.parcelsFinal && gjLayers.parcels_final) {
       const pLayer = L.geoJSON(gjLayers.parcels_final, {
-        style: (feat) => {
-          const state = (feat?.properties?.boundary_state || "ai_detected") as BoundaryState;
-          const meta = BOUNDARY_STATE_META[state] || BOUNDARY_STATE_META.ai_detected;
-          const pcode = feat?.properties?.parcel_code;
-          const isSelected = pcode === selectedParcelCode || mergeSelection.includes(pcode);
-          return {
-            color: isSelected ? "#facc15" : meta.color,
-            weight: isSelected ? 3.5 : 2.2,
-            dashArray: meta.dashed ? "6, 6" : undefined,
-            fillColor: meta.color,
-            fillOpacity: isSelected ? 0.35 : 0.18,
-          };
-        },
+        style: (feat) => styleParcelFeature(feat),
         onEachFeature: (feat, lyr) => {
           const props = feat.properties || {};
           lyr.bindTooltip(
@@ -465,14 +499,14 @@ export const CadastralMap: React.FC<Props> = ({
           lyr.on("click", (ev) => {
             L.DomEvent.stopPropagation(ev);
             if (ev.originalEvent.shiftKey) {
-              onToggleMergeParcel(props.parcel_code);
+              callbacksRef.current.onToggleMergeParcel(props.parcel_code);
             } else {
-              onSelectParcel(props);
+              callbacksRef.current.onSelectParcel(props);
             }
           });
           lyr.on("pm:edit", (ev: any) => {
             const editedGj = ev.target.toGeoJSON();
-            onGeometryEdited(props.parcel_code, editedGj.geometry);
+            callbacksRef.current.onGeometryEdited(props.parcel_code, editedGj.geometry);
           });
         },
       }).addTo(map);
@@ -487,7 +521,8 @@ export const CadastralMap: React.FC<Props> = ({
           visibility.inferredOnly ? f.properties?.boundary_state === "inferred_occluded" : true
         ),
       };
-      layersRef.current.boundaries = L.geoJSON(filtered, {
+      const opts: L.GeoJSONOptions & { pmIgnore?: boolean } = {
+        pmIgnore: true,
         style: (feat) => {
           const props = feat?.properties || {};
           const isOcc = props.boundary_state === "inferred_occluded" || props.is_occluded;
@@ -511,12 +546,14 @@ export const CadastralMap: React.FC<Props> = ({
               `${p.is_occluded ? `<span style="color:#dc2626">Occlusion: ${p.occlusion_reason}</span>` : "Observed feature"}</div>`
           );
         },
-      }).addTo(map);
+      };
+      layersRef.current.boundaries = L.geoJSON(filtered, opts).addTo(map);
     }
 
     // 6. Encroachment Alerts
     if (visibility.encroachments && gjLayers.encroachments) {
-      layersRef.current.encroachments = L.geoJSON(gjLayers.encroachments, {
+      const opts: L.GeoJSONOptions & { pmIgnore?: boolean } = {
+        pmIgnore: true,
         style: { color: "#e11d48", weight: 2.5, fillColor: "#e11d48", fillOpacity: 0.45, dashArray: "4, 4" },
         onEachFeature: (feat, lyr) => {
           const p = feat.properties || {};
@@ -526,17 +563,55 @@ export const CadastralMap: React.FC<Props> = ({
               `Legacy Parcel: ${p.legacy_parcel_code}<br/>${p.suggested_action || ""}</div>`
           );
         },
-      }).addTo(map);
+      };
+      layersRef.current.encroachments = L.geoJSON(gjLayers.encroachments, opts).addTo(map);
     }
 
-    if (bounds) {
+    const fitKey = bounds ? `${mapBundle?.run_id ?? ""}:${JSON.stringify(bounds)}` : null;
+    if (bounds && fitKey !== lastFittedKeyRef.current) {
+      lastFittedKeyRef.current = fitKey;
       try {
         map.fitBounds(bounds, { padding: [18, 18] });
       } catch {
-        // ignore if already fitted
+        // ignore invalid bounds
       }
     }
-  }, [mapBundle, visibility, orthophotoOpacity, selectedParcelCode, mergeSelection]);
+  }, [mapBundle, visibility]);
+
+  // Update parcel selection / merge highlight styling in-place without resetting viewport
+  useEffect(() => {
+    const pLayer = layersRef.current.parcelsFinal as L.GeoJSON | undefined;
+    if (pLayer && typeof pLayer.setStyle === "function") {
+      pLayer.setStyle((feat) => styleParcelFeature(feat));
+    }
+  }, [selectedParcelCode, mergeSelection]);
+
+  // Render interactive AI Click-Prompt result polygon on map when present
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (promptLayerRef.current && map.hasLayer(promptLayerRef.current)) {
+      map.removeLayer(promptLayerRef.current);
+      promptLayerRef.current = null;
+    }
+    if (promptFeature) {
+      const opts: L.GeoJSONOptions & { pmIgnore?: boolean } = {
+        pmIgnore: true,
+        style: {
+          color: "#a855f7",
+          weight: 3,
+          dashArray: "5, 4",
+          fillColor: "#a855f7",
+          fillOpacity: 0.32,
+        },
+        onEachFeature: (feat, lyr) => {
+          const area = feat?.properties?.area_sqm ?? "?";
+          lyr.bindTooltip(`AI Prompt Segment: ${area} m²`, { sticky: true });
+        },
+      };
+      promptLayerRef.current = L.geoJSON(promptFeature, opts).addTo(map);
+    }
+  }, [promptFeature]);
 
   // Update orthophoto opacity smoothly without rebuilding layers
   useEffect(() => {

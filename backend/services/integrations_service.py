@@ -24,6 +24,7 @@ from core_pipeline.config import detect_hardware
 from ..db.database import IS_POSTGRES, engine
 from ..db.models import Dataset
 from ..settings import is_placeholder_value, mask_secret, settings
+from .firebase_service import validate_firebase_config
 from .storage_service import ALLOWED_ALL_EXTS, inspect_uploaded_dataset
 
 logger = logging.getLogger(__name__)
@@ -536,6 +537,7 @@ def get_all_integrations_status(live: bool = False) -> Dict[str, Any]:
     items = [
         validate_local_pipeline_config(),
         validate_database_config(live=live),
+        validate_firebase_config(live=live),
         validate_maptiler_config(live=live),
         validate_huggingface_config(live=live),
         validate_roboflow_config(live=live),

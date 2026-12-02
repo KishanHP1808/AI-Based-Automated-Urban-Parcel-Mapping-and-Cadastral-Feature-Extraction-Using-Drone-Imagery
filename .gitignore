@@ -1,9 +1,14 @@
 # Environment secrets (keep .env.example tracked)
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 frontend/.env
 frontend/.env.*
+*service-account*.json
+*firebase-adminsdk*.json
+*.pem
+*.key
+secrets/
 
 # Python & Node artifacts
 .venv/

@@ -14,6 +14,7 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
   const [datasetKind, setDatasetKind] = useState("orthophoto");
   const [datasetTag, setDatasetTag] = useState("USER_DATASET");
   const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedDs, setSelectedDs] = useState<DatasetDTO | null>(null);
 
@@ -32,16 +33,32 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
   const [rfMsg, setRfMsg] = useState<string | null>(null);
   const [rfErr, setRfErr] = useState<string | null>(null);
 
-  const loadDatasets = async () => {
+  const loadDatasets = async (resetSelection = false) => {
     if (!activeProject) return;
-    const rows = await api.listDatasets(activeProject.id);
-    setDatasets(rows);
-    if (!selectedDs && rows.length > 0) setSelectedDs(rows[0]);
+    try {
+      const rows = await api.listDatasets(activeProject.id);
+      setDatasets(rows);
+      setSelectedDs((prev) => {
+        if (!resetSelection && prev && rows.some((r) => r.id === prev.id)) {
+          return rows.find((r) => r.id === prev.id) || rows[0] || null;
+        }
+        return rows[0] || null;
+      });
+    } catch (ex: any) {
+      setError(ex?.message || "Could not load project datasets.");
+    }
   };
 
   useEffect(() => {
-    loadDatasets();
-    if (activeProject) setTargetCrs(activeProject.target_crs);
+    setError(null);
+    setGcps([]);
+    setGeorefResult(null);
+    setSelectedDs(null);
+    setDatasets([]);
+    if (activeProject) {
+      setTargetCrs(activeProject.target_crs);
+      loadDatasets(true);
+    }
   }, [activeProject?.id]);
 
   const handleFile = async (file: File) => {
@@ -160,7 +177,22 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
       />
 
       {/* Upload Dropzone */}
-      <div className="geo-panel rounded-2xl border-2 border-dashed border-[#E9E2D3]/25 p-6 space-y-4">
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragging(true);
+        }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDragging(false);
+          const f = e.dataTransfer.files?.[0];
+          if (f) handleFile(f);
+        }}
+        className={`geo-panel rounded-2xl border-2 border-dashed p-6 space-y-4 transition ${
+          isDragging ? "border-[#8B45F7] bg-[#8B45F7]/10" : "border-[#E9E2D3]/25"
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-4 text-xs">
           <label className="flex items-center gap-2 text-[#E9E2D3]">
             Dataset Type:

@@ -10,10 +10,10 @@ from pydantic import BaseModel
 from pyproj import Transformer
 from shapely import make_valid
 from shapely.geometry import LineString, MultiPolygon, Polygon, shape
-from shapely.ops import split as shapely_split, transform as shapely_transform, unary_union
+from shapely.ops import split as shapely_split, unary_union
 from sqlalchemy.orm import Session
 
-from core_pipeline.config import BoundaryState
+from core_pipeline.config import BoundaryState, reproject_geometry
 
 from ..db.database import get_db
 from ..db.models import (
@@ -230,9 +230,12 @@ def update_parcel_hitl(
     updated_geom = orig_geom
 
     if req.geometry_wgs84 is not None:
-        wgs_geom = make_valid(shape(req.geometry_wgs84))
+        try:
+            wgs_geom = make_valid(shape(req.geometry_wgs84))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid GeoJSON geometry: {exc}")
         to_proj = Transformer.from_crs("EPSG:4326", src_crs, always_xy=True)
-        proj_geom = shapely_transform(to_proj.transform, wgs_geom)
+        proj_geom = reproject_geometry(wgs_geom, to_proj)
         if isinstance(proj_geom, MultiPolygon):
             proj_geom = max(proj_geom.geoms, key=lambda g: g.area)
         if not isinstance(proj_geom, Polygon) or not proj_geom.is_valid:
@@ -353,7 +356,10 @@ def split_parcel(
         raise HTTPException(status_code=404, detail="Parcel not found.")
 
     to_proj = Transformer.from_crs("EPSG:4326", src_crs, always_xy=True)
-    cut_line = shapely_transform(to_proj.transform, shape(req.cut_line_wgs84))
+    try:
+        cut_line = reproject_geometry(shape(req.cut_line_wgs84), to_proj)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid cut_line_wgs84 GeoJSON: {exc}")
     if not isinstance(cut_line, LineString):
         raise HTTPException(status_code=400, detail="cut_line_wgs84 must be a LineString.")
 
@@ -363,15 +369,22 @@ def split_parcel(
     if len(polys) < 2:
         raise HTTPException(status_code=400, detail="Cut line did not split the parcel into two valid polygons.")
 
-    # Keep part A on existing code, create part B
+    # Keep part A on existing code, create unique part B suffix (-S2, -S3, ...)
+    existing_codes = {
+        row[0]
+        for row in db.query(ParcelFinal.parcel_code).filter(ParcelFinal.run_id == run_id).all()
+    }
+    split_idx = 2
+    while f"{parcel.parcel_code}-S{split_idx}" in existing_codes:
+        split_idx += 1
+    new_code = f"{parcel.parcel_code}-S{split_idx}"
+
     orig_geom = poly
     p_a, p_b = polys[0], polys[1]
     parcel.geom = geom_to_db(p_a)
     parcel.area_sqm = round(float(p_a.area), 3)
     parcel.perimeter_m = round(float(p_a.length), 3)
     parcel.boundary_state = BoundaryState.MANUALLY_VERIFIED.value
-
-    new_code = f"{parcel.parcel_code}-S2"
     db.add(
         ParcelFinal(
             run_id=run_id,

@@ -19,30 +19,36 @@ export const Experiments: React.FC<Props> = ({ activeProject, activeRun }) => {
   const [running, setRunning] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
-  const load = async () => {
+  const load = async (resetSelection = false) => {
     if (!activeProject) return;
-    const [ds, exps] = await Promise.all([
-      api.listDatasets(activeProject.id),
-      api.listExperiments(activeProject.id),
-    ]);
-    setDatasets(ds);
-    setExperiments(exps);
-    if (!orthoId) {
+    try {
+      const [ds, exps] = await Promise.all([
+        api.listDatasets(activeProject.id),
+        api.listExperiments(activeProject.id),
+      ]);
+      setDatasets(ds);
+      setExperiments(exps);
       const o = ds.find((d) => d.dataset_kind === "orthophoto" && d.georeferenced);
-      if (o) setOrthoId(o.id);
-    }
-    if (!legId) {
       const l = ds.find((d) => d.dataset_kind === "legacy_cadastral");
-      if (l) setLegId(l.id);
-    }
-    if (!gtId) {
       const g = ds.find((d) => d.dataset_kind === "ground_truth");
-      if (g) setGtId(g.id);
+      if (resetSelection) {
+        setOrthoId(o ? o.id : "");
+        setLegId(l ? l.id : "");
+        setGtId(g ? g.id : "");
+        setAreaBOrthoId("");
+      } else {
+        if (!orthoId && o) setOrthoId(o.id);
+        if (!legId && l) setLegId(l.id);
+        if (!gtId && g) setGtId(g.id);
+      }
+    } catch (e: any) {
+      setErr(e?.message || "Failed to load experiments.");
     }
   };
 
   useEffect(() => {
-    load();
+    setErr(null);
+    load(true);
   }, [activeProject?.id]);
 
   const handleRunSuite = async () => {

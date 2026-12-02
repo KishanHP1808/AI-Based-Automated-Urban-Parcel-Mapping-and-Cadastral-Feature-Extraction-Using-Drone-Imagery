@@ -38,6 +38,7 @@ def test_env_and_env_example_present_and_clean():
     assert "HF_TOKEN=" in example_text
     assert "ROBOFLOW_API_KEY=" in example_text
     assert "GEE_ENABLED=" in example_text
+    assert "FIREBASE_ENABLED=" in example_text
     # Ensure .env.example never copies the local active MAPTILER_API_KEY from .env (when .env exists locally)
     if env_file.is_file():
         env_mt_line = next(
@@ -157,6 +158,7 @@ def test_integrations_api_and_maptiler_proxy_without_exposing_keys(monkeypatch):
         r_status = client.get("/api/integrations/status", headers=headers)
         assert r_status.status_code == 200
         assert secret_key not in r_status.text
+        assert secret_key[:4] not in r_status.text
         assert r_status.json()["external_apis_optional"] is True
         assert r_status.json()["local_pipeline_ready"] is True
 
@@ -216,3 +218,282 @@ def test_no_api_keys_in_frontend_source():
                 assert active_key not in txt, f"Found hardcoded API key in {p}"
             assert "api.maptiler.com" not in txt, f"Found direct MapTiler API URL in {p}"
             assert "VITE_MAPTILER_API_KEY" not in txt, f"Found frontend MapTiler env reference in {p}"
+            assert "identitytoolkit.googleapis.com" not in txt, f"Found direct Firebase Auth API URL in {p}"
+            assert "FIREBASE_WEB_API_KEY" not in txt, f"Found Firebase key reference in {p}"
+
+
+def test_device_session_auto_login_and_history_local_flow(monkeypatch):
+    import uuid
+    from backend.main import app
+
+    monkeypatch.setattr(settings, "FIREBASE_ENABLED", False)
+    test_email = f"device.tester.{uuid.uuid4().hex[:8]}@mitvtu.edu.in"
+
+    with TestClient(app) as client:
+        # 1. Register new analyst with device metadata & remember_device=True
+        r_reg = client.post(
+            "/api/auth/register",
+            json={
+                "email": test_email,
+                "full_name": "Device History Tester",
+                "password": "securepassword123",
+                "device_id": "dev_browser_alpha",
+                "device_name": "Chrome on Windows",
+                "platform": "Windows",
+                "browser": "Chrome",
+                "remember_device": True,
+            },
+        )
+        assert r_reg.status_code == 200
+        reg_data = r_reg.json()
+        assert reg_data["auth_backend"] == "local_db"
+        assert reg_data["device_id"] == "dev_browser_alpha"
+        assert reg_data["device_token"]
+        headers = {"Authorization": f"Bearer {reg_data['access_token']}"}
+
+        # 2. History lists current device and register event
+        r_hist = client.get("/api/auth/history?device_id=dev_browser_alpha", headers=headers)
+        assert r_hist.status_code == 200
+        hist = r_hist.json()
+        assert len(hist["devices"]) == 1
+        assert hist["devices"][0]["is_current"] is True
+        assert hist["devices"][0]["auto_login_enabled"] is True
+        assert hist["history"][0]["event_type"] == "register"
+
+        # 3. Auto-login succeeds cleanly with device_id + device_token
+        r_auto = client.post(
+            "/api/auth/auto-login",
+            json={
+                "device_id": "dev_browser_alpha",
+                "device_token": reg_data["device_token"],
+                "device_name": "Chrome on Windows",
+                "platform": "Windows",
+                "browser": "Chrome",
+            },
+        )
+        assert r_auto.status_code == 200
+        assert r_auto.json()["user"]["email"] == test_email
+        assert r_auto.json()["access_token"]
+
+        # Bad device_token must fail 401
+        r_bad_auto = client.post(
+            "/api/auth/auto-login",
+            json={"device_id": "dev_browser_alpha", "device_token": "tampered_token"},
+        )
+        assert r_bad_auto.status_code == 401
+
+        # 4. Toggle auto-login off, then back on
+        r_disable = client.patch(
+            "/api/auth/devices/current",
+            json={"device_id": "dev_browser_alpha", "enabled": False},
+            headers=headers,
+        )
+        assert r_disable.status_code == 200
+        assert r_disable.json()["device"]["auto_login_enabled"] is False
+
+        r_auto_disabled = client.post(
+            "/api/auth/auto-login",
+            json={"device_id": "dev_browser_alpha", "device_token": reg_data["device_token"]},
+        )
+        assert r_auto_disabled.status_code == 401
+
+        r_enable = client.patch(
+            "/api/auth/devices/current",
+            json={"device_id": "dev_browser_alpha", "enabled": True},
+            headers=headers,
+        )
+        assert r_enable.status_code == 200
+        re_token = r_enable.json()["device_token"]
+        assert re_token
+
+        r_auto_restored = client.post(
+            "/api/auth/auto-login",
+            json={"device_id": "dev_browser_alpha", "device_token": re_token},
+        )
+        assert r_auto_restored.status_code == 200
+
+        # 5. Logout revokes auto-login token while keeping audit events intact
+        r_logout = client.post(
+            "/api/auth/logout",
+            json={"device_id": "dev_browser_alpha"},
+            headers=headers,
+        )
+        assert r_logout.status_code == 200
+
+        r_after_logout = client.post(
+            "/api/auth/auto-login",
+            json={"device_id": "dev_browser_alpha", "device_token": re_token},
+        )
+        assert r_after_logout.status_code == 401
+
+        # Re-login and confirm logout + auto_login + register history are all preserved
+        r_relogin = client.post(
+            "/api/auth/login-json",
+            json={
+                "email": test_email,
+                "password": "securepassword123",
+                "device_id": "dev_browser_alpha",
+                "remember_device": True,
+            },
+        )
+        assert r_relogin.status_code == 200
+        h2 = client.get(
+            "/api/auth/history?device_id=dev_browser_alpha",
+            headers={"Authorization": f"Bearer {r_relogin.json()['access_token']}"},
+        )
+        event_types = [ev["event_type"] for ev in h2.json()["history"]]
+        assert "login" in event_types
+        assert "logout" in event_types
+        assert "auto_login" in event_types
+        assert "register" in event_types
+
+
+def test_firebase_validation_and_mocked_firebase_auth_firestore(monkeypatch, tmp_path):
+    import uuid
+    from backend.api import auth as auth_api
+    from backend.main import app
+    from backend.services import auth_service as asvc
+    from backend.services import firebase_service as fbsvc
+
+    # 1. Misconfigured FIREBASE_ENABLED=true fails clearly with 503 and integration error
+    monkeypatch.setattr(settings, "FIREBASE_ENABLED", True)
+    monkeypatch.setattr(settings, "FIREBASE_PROJECT_ID", "")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_API_KEY", "")
+    monkeypatch.setattr(settings, "FIREBASE_SERVICE_ACCOUNT_PATH", "")
+
+    cfg_bad = fbsvc.validate_firebase_config(live=False)
+    assert cfg_bad["valid"] is False
+    assert "FIREBASE_PROJECT_ID" in cfg_bad["message"]
+
+    with TestClient(app) as client:
+        r_fail = client.post(
+            "/api/auth/login-json",
+            json={"email": "fb@example.com", "password": "secret"},
+        )
+        assert r_fail.status_code == 503
+        assert "FIREBASE_PROJECT_ID" in r_fail.json()["detail"]
+
+        # 2. Valid Firebase config + mocked Identity Toolkit & Cloud Firestore REST
+        sa_file = tmp_path / "firebase_sa.json"
+        sa_file.write_text(
+            json.dumps(
+                {
+                    "project_id": "urban-cadastral-fb",
+                    "client_email": "firebase-adminsdk@urban-cadastral-fb.iam.gserviceaccount.com",
+                    "private_key": "-----BEGIN PRIVATE KEY-----\nMOCK\n-----END PRIVATE KEY-----",
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(settings, "FIREBASE_PROJECT_ID", "urban-cadastral-fb")
+        monkeypatch.setattr(settings, "FIREBASE_WEB_API_KEY", "AIzaMockFirebaseKey123")
+        monkeypatch.setattr(settings, "FIREBASE_SERVICE_ACCOUNT_PATH", str(sa_file))
+
+        r_cfg = client.get("/api/auth/config")
+        assert r_cfg.status_code == 200
+        assert r_cfg.json()["firebase_enabled"] is True
+        assert r_cfg.json()["firebase_ready"] is True
+        assert r_cfg.json()["auth_backend"] == "firebase"
+        assert "AIzaMockFirebaseKey123" not in r_cfg.text
+
+        fb_email = f"fb.user.{uuid.uuid4().hex[:8]}@mitvtu.edu.in"
+        synced_users = []
+        synced_devices = []
+        recorded_events = []
+
+        monkeypatch.setattr(
+            auth_api,
+            "firebase_sign_up",
+            lambda email, password, full_name: {
+                "firebase_uid": "fb_uid_9001",
+                "email": email,
+                "full_name": full_name,
+                "id_token": "fb_id_tok",
+                "refresh_token": "fb_ref_tok",
+            },
+        )
+        monkeypatch.setattr(
+            auth_api,
+            "firebase_sign_in",
+            lambda email, password: {
+                "firebase_uid": "fb_uid_9001",
+                "email": email,
+                "full_name": "Firebase Cadastral Analyst",
+                "id_token": "fb_id_tok_2",
+                "refresh_token": "fb_ref_tok_2",
+            },
+        )
+        monkeypatch.setattr(asvc, "sync_user_to_firestore", lambda uid, data: synced_users.append((uid, data)))
+        monkeypatch.setattr(asvc, "sync_device_to_firestore", lambda ukey, did, data: synced_devices.append((ukey, did, data)))
+        monkeypatch.setattr(asvc, "record_login_event_to_firestore", lambda ev: recorded_events.append(ev))
+        monkeypatch.setattr(
+            asvc,
+            "list_login_history_from_firestore",
+            lambda email, limit=30: [{"email": email, "event_type": "register", "auth_backend": "firebase"}],
+        )
+
+        r_fb_reg = client.post(
+            "/api/auth/register",
+            json={
+                "email": fb_email,
+                "full_name": "Firebase Cadastral Analyst",
+                "password": "firebasePassword123",
+                "device_id": "fb_dev_1",
+                "device_name": "Edge on Windows",
+                "platform": "Windows",
+                "browser": "Edge",
+                "remember_device": True,
+            },
+        )
+        assert r_fb_reg.status_code == 200
+        fb_reg_data = r_fb_reg.json()
+        assert fb_reg_data["auth_backend"] == "firebase"
+        assert fb_reg_data["firestore_synced"] is True
+        assert fb_reg_data["device_token"]
+        assert len(synced_users) == 1 and synced_users[0][0] == "fb_uid_9001"
+        assert len(synced_devices) == 1 and synced_devices[0][1] == "fb_dev_1"
+        assert recorded_events[-1]["event_type"] == "register"
+
+        # Auto-login works on returning Firebase user & appends auto_login event to Firestore
+        r_fb_auto = client.post(
+            "/api/auth/auto-login",
+            json={"device_id": "fb_dev_1", "device_token": fb_reg_data["device_token"]},
+        )
+        assert r_fb_auto.status_code == 200
+        assert r_fb_auto.json()["auth_backend"] == "firebase"
+        assert recorded_events[-1]["event_type"] == "auto_login"
+
+        # History endpoint reports Firestore source
+        r_fb_hist = client.get(
+            "/api/auth/history?device_id=fb_dev_1",
+            headers={"Authorization": f"Bearer {r_fb_auto.json()['access_token']}"},
+        )
+        assert r_fb_hist.status_code == 200
+        assert r_fb_hist.json()["auth_backend"] == "firebase"
+        assert r_fb_hist.json()["history_source"] == "firestore_and_local_db"
+        assert r_fb_hist.json()["firestore_events_count"] == 1
+
+
+def test_report_xml_escaping_and_alembic_url_config(tmp_path):
+    from core_pipeline.reports import generate_job_pdf_report, generate_parcel_pdf_report
+
+    cfg = Settings(_env_file=None, USE_SQLITE_DEV_FALLBACK=True, DATABASE_URL=None)
+    url = cfg.effective_database_url
+    assert url.startswith("sqlite:///")
+    assert url.replace("%", "%%")
+
+    job_pdf = generate_job_pdf_report(
+        {
+            "project": {"name": "Ward 1 & 2 <North>", "location": "Mysuru & KA"},
+            "dataset": {"dataset_tag": "USER & TEST", "target_crs": "EPSG:32643"},
+            "evaluation": {"available": False, "status": "Unavailable & <None>", "required_file": "GT <geojson>"},
+            "hitl": {},
+        },
+        tmp_path / "job_xml_safe.pdf",
+    )
+    parcel_pdf = generate_parcel_pdf_report(
+        {"parcel_id": "PAR-1 & <2>", "notes": "Boundary & angle < 5 deg"},
+        tmp_path / "parcel_xml_safe.pdf",
+    )
+    assert Path(job_pdf).is_file()
+    assert Path(parcel_pdf).is_file()

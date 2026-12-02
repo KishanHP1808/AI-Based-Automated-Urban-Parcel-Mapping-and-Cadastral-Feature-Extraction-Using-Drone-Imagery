@@ -38,18 +38,82 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export interface AuthResponse {
+  access_token: string;
+  token_type?: string;
+  device_id?: string;
+  device_token?: string | null;
+  auto_login_enabled?: boolean;
+  auth_backend?: string;
+  firestore_synced?: boolean;
+  user: any;
+}
+
+export interface DeviceContextPayload {
+  device_id?: string;
+  device_name?: string;
+  platform?: string;
+  browser?: string;
+  remember_device?: boolean;
+}
+
 export const api = {
-  login: (email: string, password: string) =>
-    apiFetch<{ access_token: string; user: any }>("/auth/login-json", {
+  authConfig: () =>
+    apiFetch<{
+      firebase_enabled: boolean;
+      firebase_ready: boolean;
+      auth_backend: string;
+      device_session_expire_days: number;
+      status_message: string;
+    }>("/auth/config"),
+  login: (email: string, password: string, device: DeviceContextPayload = {}) =>
+    apiFetch<AuthResponse>("/auth/login-json", {
       method: "POST",
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, ...device }),
     }),
-  register: (email: string, full_name: string, password: string) =>
-    apiFetch<{ access_token: string; user: any }>("/auth/register", {
+  register: (email: string, full_name: string, password: string, device: DeviceContextPayload = {}) =>
+    apiFetch<AuthResponse>("/auth/register", {
       method: "POST",
-      body: JSON.stringify({ email, full_name, password }),
+      body: JSON.stringify({ email, full_name, password, ...device }),
+    }),
+  autoLogin: (payload: {
+    device_id: string;
+    device_token: string;
+    device_name?: string;
+    platform?: string;
+    browser?: string;
+  }) =>
+    apiFetch<AuthResponse>("/auth/auto-login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  logout: (payload: DeviceContextPayload = {}) =>
+    apiFetch<{ ok: boolean; device_id: string; event_type: string }>("/auth/logout", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   me: () => apiFetch<any>("/auth/me"),
+  authHistory: (deviceId?: string, limit = 30) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (deviceId) qs.set("device_id", deviceId);
+    return apiFetch<any>(`/auth/history?${qs.toString()}`);
+  },
+  updateCurrentDeviceAutoLogin: (payload: {
+    device_id: string;
+    enabled: boolean;
+    device_name?: string;
+    platform?: string;
+    browser?: string;
+  }) =>
+    apiFetch<{ device: any; device_token: string | null }>("/auth/devices/current", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  revokeDeviceSession: (deviceId: string) =>
+    apiFetch<{ ok: boolean; device_id: string; event_type: string }>(
+      `/auth/devices/${encodeURIComponent(deviceId)}/revoke`,
+      { method: "POST" },
+    ),
   systemHardware: () => apiFetch<any>("/system/hardware"),
   dashboardStats: () => apiFetch<any>("/dashboard/stats"),
   getIntegrationsStatus: () => apiFetch<any>("/integrations/status"),

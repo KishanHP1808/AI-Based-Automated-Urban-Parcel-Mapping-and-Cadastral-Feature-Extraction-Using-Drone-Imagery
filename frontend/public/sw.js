@@ -1,6 +1,6 @@
 /* Service Worker for Urban Cadastral AI — offline scheme & app-shell caching */
 
-const CACHE_VERSION = "v1";
+const CACHE_VERSION = "v2";
 const SHELL_CACHE = `cadastral-shell-${CACHE_VERSION}`;
 const SCHEME_CACHE = `cadastral-schemes-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `cadastral-runtime-${CACHE_VERSION}`;
@@ -106,8 +106,19 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 3. Read-only API GET requests: network-first with runtime cache fallback for intermittent connectivity
+  // 3. Read-only API GET requests: never cache auth/session/token/export endpoints in SW cache
   if (url.pathname.startsWith("/api/")) {
+    const isSensitiveOrBinary =
+      url.pathname.startsWith("/api/auth/") ||
+      url.pathname.includes("/exports/") ||
+      url.pathname.includes("/reports/") ||
+      url.searchParams.has("token") ||
+      request.headers.has("Authorization");
+
+    if (isSensitiveOrBinary) {
+      return;
+    }
+
     event.respondWith(
       caches.open(RUNTIME_CACHE).then(async (cache) => {
         try {
@@ -129,17 +140,19 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 4. Static assets (JS, CSS, textures): cache-first with network population
+  // 4. Static assets (JS, CSS, textures): cache-first with network population and offline guard
   event.respondWith(
     caches.match(request).then((cached) => {
       if (cached) return cached;
-      return fetch(request).then((res) => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, copy));
-        }
-        return res;
-      });
+      return fetch(request)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, copy));
+          }
+          return res;
+        })
+        .catch(() => Response.error());
     })
   );
 });

@@ -153,6 +153,7 @@ export const OpenFreeMapView: React.FC<Props> = ({
   visibility,
   onSelectParcel,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const didInitStyleRef = useRef(false);
   const latestBundleRef = useRef(mapBundle);
@@ -167,9 +168,9 @@ export const OpenFreeMapView: React.FC<Props> = ({
   const [mapError, setMapError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (mapRef.current) return;
+    if (mapRef.current || !containerRef.current) return;
     const map = new MapLibreMap({
-      container: "map",
+      container: containerRef.current,
       style: LIBERTY_STYLE_URL,
       center: DEFAULT_CENTER,
       zoom: DEFAULT_ZOOM,
@@ -269,7 +270,7 @@ export const OpenFreeMapView: React.FC<Props> = ({
 
   return (
     <div className="relative w-full rounded-2xl overflow-hidden border border-[#E9E2D3]/18 shadow-xl bg-[#15241E]">
-      <div id="map" style={{ height: "500px" }} className="w-full" />
+      <div id="map" ref={containerRef} style={{ height: "500px" }} className="w-full" />
 
       <div className="absolute top-3 right-3 z-10 flex flex-col items-end gap-1.5 max-w-[calc(100%-4rem)]">
         <div className="flex flex-wrap items-center justify-end gap-1.5 rounded-xl bg-[#182922]/90 backdrop-blur-md px-3 py-1.5 text-xs border border-[#E9E2D3]/20 shadow-lg">

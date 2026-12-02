@@ -7,7 +7,7 @@ import { ProjectDTO } from "../types";
 interface Props {
   projects: ProjectDTO[];
   activeProject: ProjectDTO | null;
-  onSelectProject: (p: ProjectDTO) => void;
+  onSelectProject: (p: ProjectDTO | null) => void;
   onRefreshProjects: () => Promise<void>;
 }
 
@@ -47,8 +47,16 @@ export const Projects: React.FC<Props> = ({
   };
 
   const handleDelete = async (id: number) => {
-    await api.deleteProject(id);
-    await onRefreshProjects();
+    setErr(null);
+    try {
+      await api.deleteProject(id);
+      if (activeProject?.id === id) {
+        onSelectProject(null);
+      }
+      await onRefreshProjects();
+    } catch (ex: any) {
+      setErr(ex?.message || "Failed to delete project.");
+    }
   };
 
   return (

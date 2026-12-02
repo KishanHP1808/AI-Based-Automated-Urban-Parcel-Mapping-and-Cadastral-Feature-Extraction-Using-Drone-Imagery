@@ -38,8 +38,8 @@ def generate_synthetic_bundle(output_dir: str | Path, seed: int = 42) -> Dict[st
     transform = from_origin(origin_x, origin_y, pixel_size, pixel_size)
 
     def px_poly_to_world(x0: int, y0: int, x1: int, y1: int) -> Polygon:
-        wx0, wy0 = transform * (x0, y0)
-        wx1, wy1 = transform * (x1, y1)
+        wx0, wy0 = transform @ (x0, y0)
+        wx1, wy1 = transform @ (x1, y1)
         return Polygon([(wx0, wy0), (wx1, wy0), (wx1, wy1), (wx0, wy1)])
 
     # Base ground canvas (urban soil/pavement texture)
@@ -167,7 +167,7 @@ def generate_synthetic_bundle(output_dir: str | Path, seed: int = 42) -> Dict[st
     sample_pixels = [(60, 60, False, "GCP-1"), (740, 60, False, "GCP-2"), (740, 740, False, "GCP-3"), (60, 740, False, "GCP-4"), (400, 200, True, "CHK-1"), (400, 600, True, "CHK-2")]
     gcp_rows = []
     for px_x, px_y, is_chk, lbl in sample_pixels:
-        wx, wy = transform * (px_x, px_y)
+        wx, wy = transform @ (px_x, px_y)
         gcp_rows.append(
             {
                 "label": lbl,

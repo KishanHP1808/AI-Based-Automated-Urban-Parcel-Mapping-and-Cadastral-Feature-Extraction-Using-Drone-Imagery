@@ -26,13 +26,11 @@ def is_placeholder_value(value: Optional[str]) -> bool:
 
 
 def mask_secret(value: Optional[str]) -> Optional[str]:
-    """Return a masked preview of a secret without exposing the full credential."""
+    """Return an opaque masked indicator without exposing any characters of the credential."""
     cleaned = (value or "").strip()
     if not cleaned:
         return None
-    if len(cleaned) <= 8:
-        return "****"
-    return f"{cleaned[:4]}••••{cleaned[-4:]}"
+    return "••••••••••••"
 
 
 class Settings(BaseSettings):
@@ -88,6 +86,14 @@ class Settings(BaseSettings):
     GEE_PROJECT_ID: str = ""
     GEE_SERVICE_ACCOUNT: str = ""
     GEE_PRIVATE_KEY_PATH: str = ""
+
+    # Firebase Auth & Cloud Firestore for login and device/account history
+    FIREBASE_ENABLED: bool = False
+    FIREBASE_PROJECT_ID: str = ""
+    FIREBASE_WEB_API_KEY: str = ""
+    FIREBASE_SERVICE_ACCOUNT_PATH: str = ""
+    FIREBASE_DATABASE_ID: str = "(default)"
+    DEVICE_SESSION_EXPIRE_DAYS: int = 30
 
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
 

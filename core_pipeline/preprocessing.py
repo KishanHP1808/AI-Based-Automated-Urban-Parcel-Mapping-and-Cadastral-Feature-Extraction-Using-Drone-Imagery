@@ -406,7 +406,7 @@ def generate_tiles(
         th = min(tile_size, height - y_off)
         for c_idx, x_off in enumerate(x_starts):
             tw = min(tile_size, width - x_off)
-            tile_transform = transform * Affine.translation(x_off, y_off)
+            tile_transform = transform @ Affine.translation(x_off, y_off)
             tiles.append(
                 TileSpec(
                     tile_id=f"tile_r{r_idx:03d}_c{c_idx:03d}",
