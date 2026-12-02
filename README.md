@@ -37,8 +37,6 @@ docker compose up --build
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-# Or via Conda (includes GDAL & geospatial dependencies):
-# conda env create -f environment.yml && conda activate urban-cadastral-ai
 # Optional GPU SAM ViT-B weights:
 # pip install git+https://github.com/facebookresearch/segment-anything.git
 # mkdir -p data/models && wget -O data/models/sam_vit_b_01ec64.pth https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth
