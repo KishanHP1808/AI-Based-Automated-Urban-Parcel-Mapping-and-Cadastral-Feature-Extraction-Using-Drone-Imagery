@@ -1,0 +1,596 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import L from "leaflet";
+import { maplibreGL } from "@maplibre/maplibre-gl-leaflet";
+import type { StyleSpecification } from "maplibre-gl";
+import "@geoman-io/leaflet-geoman-free";
+import { AlertTriangle, X } from "lucide-react";
+import "./maplibreSetup";
+import openFreeMapStyle from "./openfreemapLibertyStyle.json";
+import { api, getToken } from "../services/api";
+import { BOUNDARY_STATE_META, BoundaryState } from "../types";
+
+export interface LayerVisibility {
+  orthophoto: boolean;
+  parcelsFinal: boolean;
+  legacyCadastral: boolean;
+  autoAdjusted: boolean;
+  boundaries: boolean;
+  inferredOnly: boolean;
+  confidenceHeatmap: boolean;
+  encroachments: boolean;
+  landFeatures: boolean;
+}
+
+interface Props {
+  mapBundle: any;
+  orthophotoOpacity: number;
+  visibility: LayerVisibility;
+  selectedParcelCode: string | null;
+  mergeSelection: string[];
+  promptMode: boolean;
+  splitMode: boolean;
+  onSelectParcel: (parcelProps: any) => void;
+  onToggleMergeParcel: (parcelCode: string) => void;
+  onGeometryEdited: (parcelCode: string, geojsonGeom: any) => void;
+  onPromptClick: (lat: number, lon: number) => void;
+  onSplitLineDrawn: (lineGeoJson: any) => void;
+}
+
+type BasemapId =
+  | "mt-hybrid"
+  | "mt-satellite"
+  | "mt-streets-v2"
+  | "ofm-liberty"
+  | "ofm-json"
+  | "esri"
+  | "osm"
+  | "local";
+
+interface BasemapOption {
+  id: BasemapId;
+  label: string;
+  description: string;
+  kind: "maptiler" | "maplibre-gl" | "tile" | "local";
+  url?: string;
+  options?: L.TileLayerOptions;
+  glStyle?: string | StyleSpecification;
+}
+
+const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api";
+const OPENFREEMAP_LIBERTY_URL = "https://tiles.openfreemap.org/styles/liberty";
+const MAPTILER_ATTRIBUTION =
+  '&copy; <a href="https://www.maptiler.com/copyright/" target="_blank" rel="noreferrer">MapTiler</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>';
+
+function createLocalGridLayer(): L.GridLayer {
+  const LocalGrid = L.GridLayer.extend({
+    createTile(coords: L.Coords) {
+      const tile = document.createElement("canvas");
+      const size = this.getTileSize();
+      tile.width = size.x;
+      tile.height = size.y;
+      const ctx = tile.getContext("2d");
+      if (ctx) {
+        ctx.fillStyle = "#14221C";
+        ctx.fillRect(0, 0, size.x, size.y);
+
+        ctx.strokeStyle = "rgba(233, 226, 211, 0.08)";
+        ctx.lineWidth = 1;
+        for (let step = 64; step < size.x; step += 64) {
+          ctx.beginPath();
+          ctx.moveTo(step, 0);
+          ctx.lineTo(step, size.y);
+          ctx.moveTo(0, step);
+          ctx.lineTo(size.x, step);
+          ctx.stroke();
+        }
+
+        ctx.strokeStyle = "rgba(139, 69, 247, 0.22)";
+        ctx.strokeRect(0.5, 0.5, size.x - 1, size.y - 1);
+
+        ctx.fillStyle = "rgba(201, 193, 177, 0.35)";
+        ctx.font = "10px monospace";
+        ctx.fillText(`LOCAL GRID z${coords.z} (${coords.x}, ${coords.y})`, 8, 16);
+      }
+      return tile;
+    },
+  });
+  return new (LocalGrid as any)({ maxZoom: 22, minZoom: 1 });
+}
+
+function buildBasemapOptions(maptilerAvailable: boolean, token: string | null): BasemapOption[] {
+  const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : "";
+  const maptilerOptions: L.TileLayerOptions = {
+    tileSize: 512,
+    zoomOffset: -1,
+    minZoom: 1,
+    maxZoom: 22,
+    attribution: MAPTILER_ATTRIBUTION,
+  };
+
+  const options: BasemapOption[] = [];
+  if (maptilerAvailable) {
+    options.push(
+      {
+        id: "mt-hybrid",
+        label: "MT Hybrid",
+        description: "MapTiler Satellite Imagery + Street & Place Labels (via secure backend proxy)",
+        kind: "maptiler",
+        url: `${API_BASE}/basemaps/maptiler/hybrid/{z}/{x}/{y}${tokenQuery}`,
+        options: maptilerOptions,
+      },
+      {
+        id: "mt-satellite",
+        label: "MT Satellite",
+        description: "MapTiler Satellite Imagery (via secure backend proxy)",
+        kind: "maptiler",
+        url: `${API_BASE}/basemaps/maptiler/satellite/{z}/{x}/{y}${tokenQuery}`,
+        options: maptilerOptions,
+      },
+      {
+        id: "mt-streets-v2",
+        label: "MT Streets",
+        description: "MapTiler Urban Streets Vector-Raster (via secure backend proxy)",
+        kind: "maptiler",
+        url: `${API_BASE}/basemaps/maptiler/streets-v2/{z}/{x}/{y}${tokenQuery}`,
+        options: maptilerOptions,
+      }
+    );
+  }
+
+  options.push(
+    {
+      id: "ofm-liberty",
+      label: "OFM Liberty",
+      description: "OpenFreeMap Vector Tiles (MapLibre GL inside Leaflet)",
+      kind: "maplibre-gl",
+      glStyle: OPENFREEMAP_LIBERTY_URL,
+    },
+    {
+      id: "ofm-json",
+      label: "OFM Style JSON",
+      description: "OpenFreeMap Backup Planet + 3D Style JSON (MapLibre GL inside Leaflet)",
+      kind: "maplibre-gl",
+      glStyle: openFreeMapStyle as unknown as StyleSpecification,
+    },
+    {
+      id: "esri",
+      label: "ESRI",
+      description: "Fallback: Esri World Imagery",
+      kind: "tile",
+      url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      options: { maxZoom: 22, attribution: "Esri World Imagery" },
+    },
+    {
+      id: "osm",
+      label: "OSM",
+      description: "Fallback: OpenStreetMap Standard",
+      kind: "tile",
+      url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+      options: { maxZoom: 21, attribution: "OpenStreetMap" },
+    },
+    {
+      id: "local",
+      label: "LOCAL",
+      description: "Offline Local Cadastral Coordinate Grid (no external map APIs)",
+      kind: "local",
+    }
+  );
+  return options;
+}
+
+function confidenceColor(score: number): string {
+  if (score >= 0.78) return "#16a34a";
+  if (score >= 0.55) return "#eab308";
+  return "#dc2626";
+}
+
+export const CadastralMap: React.FC<Props> = ({
+  mapBundle,
+  orthophotoOpacity,
+  visibility,
+  selectedParcelCode,
+  mergeSelection,
+  promptMode,
+  splitMode,
+  onSelectParcel,
+  onToggleMergeParcel,
+  onGeometryEdited,
+  onPromptClick,
+  onSplitLineDrawn,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const layersRef = useRef<Record<string, L.Layer>>({});
+  const orthoRef = useRef<L.ImageOverlay | null>(null);
+  const baseLayerRef = useRef<L.Layer | null>(null);
+
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [maptilerAvailable, setMaptilerAvailable] = useState(false);
+  const [basemap, setBasemap] = useState<BasemapId>(
+    typeof navigator !== "undefined" && !navigator.onLine ? "local" : "ofm-liberty"
+  );
+  const [basemapNotice, setBasemapNotice] = useState<string | null>(null);
+
+  const token = getToken();
+  const availableBasemaps = useMemo(
+    () => buildBasemapOptions(maptilerAvailable, token),
+    [maptilerAvailable, token]
+  );
+
+  // Query backend basemap capability (API keys stay strictly server-side)
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getBasemapConfig()
+      .then((cfg) => {
+        if (cancelled) return;
+        const available = Boolean(cfg?.maptiler_available);
+        setMaptilerAvailable(available);
+        if (available && (typeof navigator === "undefined" || navigator.onLine)) {
+          const styleId = `mt-${cfg.default_style || "hybrid"}` as BasemapId;
+          setBasemap(styleId === "mt-satellite" || styleId === "mt-streets-v2" ? styleId : "mt-hybrid");
+          setBasemapNotice(null);
+        } else if (cfg?.message) {
+          setBasemapNotice(cfg.message);
+          setBasemap(typeof navigator !== "undefined" && !navigator.onLine ? "local" : "ofm-liberty");
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setMaptilerAvailable(false);
+        setBasemapNotice(
+          "MapTiler backend proxy unavailable; using OpenFreeMap vector / fallback basemap."
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Initialize Leaflet map + Geoman once
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+    const map = L.map(containerRef.current, {
+      center: [12.3, 76.64],
+      zoom: 17,
+      minZoom: 1,
+      maxZoom: 22,
+    });
+
+    map.pm.addControls({
+      position: "topleft",
+      drawMarker: false,
+      drawCircleMarker: false,
+      drawCircle: false,
+      drawText: false,
+      drawRectangle: false,
+      drawPolyline: true,
+      drawPolygon: true,
+      editMode: true,
+      dragMode: false,
+      cutPolygon: false,
+      removalMode: false,
+      rotateMode: false,
+    });
+
+    map.on("mousemove", (e: L.LeafletMouseEvent) => {
+      setCoords({ lat: Number(e.latlng.lat.toFixed(6)), lng: Number(e.latlng.lng.toFixed(6)) });
+    });
+
+    mapRef.current = map;
+    return () => {
+      map.remove();
+      mapRef.current = null;
+    };
+  }, []);
+
+  // Basemap switcher supporting MapTiler proxy, MapLibre GL (OpenFreeMap), ESRI/OSM, and Local Grid
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (baseLayerRef.current) {
+      map.removeLayer(baseLayerRef.current);
+      baseLayerRef.current = null;
+    }
+
+    const cfg = availableBasemaps.find((b) => b.id === basemap) || availableBasemaps[0];
+    if (!cfg) return;
+
+    let layer: L.Layer;
+    if (cfg.kind === "maplibre-gl" && cfg.glStyle) {
+      const glLayer = maplibreGL({ style: cfg.glStyle });
+      glLayer.addTo(map);
+      try {
+        const glMap = glLayer.getMaplibreMap();
+        glMap?.on("error", (ev: any) => {
+          const msg = ev?.error?.message;
+          if (msg && /Failed to fetch|NetworkError|404|403|50/i.test(msg)) {
+            setBasemapNotice(`OpenFreeMap GL error (${msg}); switched to fallback basemap.`);
+            setBasemap(typeof navigator !== "undefined" && !navigator.onLine ? "local" : "esri");
+          }
+        });
+      } catch {
+        // ignore if GL context unavailable in headless env
+      }
+      layer = glLayer;
+    } else if (cfg.kind === "local" || !cfg.url) {
+      layer = createLocalGridLayer().addTo(map);
+    } else {
+      let errorCount = 0;
+      let switched = false;
+      const tileLayer = L.tileLayer(cfg.url, cfg.options);
+      tileLayer.on("tileerror", () => {
+        errorCount += 1;
+        if (switched || errorCount < 2) return;
+        switched = true;
+        if (cfg.kind === "maptiler") {
+          const nextFallback: BasemapId =
+            typeof navigator !== "undefined" && !navigator.onLine ? "local" : "ofm-liberty";
+          setBasemapNotice(
+            "MapTiler tiles failed to load (missing/invalid API key or network error). Switched to fallback map."
+          );
+          setBasemap(nextFallback);
+        } else if (cfg.id !== "local" && typeof navigator !== "undefined" && !navigator.onLine) {
+          setBasemapNotice("Offline mode detected; switched to Local Cadastral Coordinate Grid.");
+          setBasemap("local");
+        }
+      });
+      layer = tileLayer.addTo(map);
+    }
+
+    if ("bringToBack" in layer && typeof (layer as any).bringToBack === "function") {
+      (layer as any).bringToBack();
+    }
+    baseLayerRef.current = layer;
+  }, [basemap, availableBasemaps]);
+
+  // Prompt click & split line handlers
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const handleClick = (e: L.LeafletMouseEvent) => {
+      if (promptMode) {
+        onPromptClick(e.latlng.lat, e.latlng.lng);
+      }
+    };
+    const handleCreate = (e: any) => {
+      if (e.shape === "Line" && splitMode) {
+        const gj = e.layer.toGeoJSON();
+        map.removeLayer(e.layer);
+        onSplitLineDrawn(gj.geometry);
+      }
+    };
+
+    map.on("click", handleClick);
+    map.on("pm:create", handleCreate);
+    return () => {
+      map.off("click", handleClick);
+      map.off("pm:create", handleCreate);
+    };
+  }, [promptMode, splitMode, onPromptClick, onSplitLineDrawn]);
+
+  // Render Orthophoto overlay + Vector Layers
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapBundle) return;
+
+    Object.values(layersRef.current).forEach((lyr) => {
+      if (map.hasLayer(lyr)) map.removeLayer(lyr);
+    });
+    layersRef.current = {};
+
+    if (orthoRef.current && map.hasLayer(orthoRef.current)) {
+      map.removeLayer(orthoRef.current);
+      orthoRef.current = null;
+    }
+
+    const bounds = mapBundle.wgs84_bounds as [[number, number], [number, number]] | null;
+    if (visibility.orthophoto && bounds && mapBundle.orthophoto_preview_url) {
+      const jwt = getToken();
+      const url = `${API_BASE}${mapBundle.orthophoto_preview_url.replace(/^\/api/, "")}${
+        jwt ? `?token=${encodeURIComponent(jwt)}` : ""
+      }`;
+      orthoRef.current = L.imageOverlay(url, bounds, { opacity: orthophotoOpacity, interactive: false }).addTo(map);
+    }
+
+    const gjLayers = mapBundle.layers || {};
+
+    // 1. Legacy Existing Cadastral (Grey)
+    if (visibility.legacyCadastral && gjLayers.parcels_existing_cadastral) {
+      layersRef.current.legacy = L.geoJSON(gjLayers.parcels_existing_cadastral, {
+        style: { color: "#6b7280", weight: 2, fillOpacity: 0.08 },
+        onEachFeature: (feat, lyr) => {
+          lyr.bindTooltip(`Legacy: ${feat.properties?.parcel_code}`, { sticky: true });
+        },
+      }).addTo(map);
+    }
+
+    // 2. Auto-Adjusted (Orange)
+    if (visibility.autoAdjusted && gjLayers.parcels_auto_adjusted) {
+      layersRef.current.adjusted = L.geoJSON(gjLayers.parcels_auto_adjusted, {
+        style: { color: "#f97316", weight: 2, fillOpacity: 0.1 },
+        onEachFeature: (feat, lyr) => {
+          lyr.bindTooltip(
+            `Adjusted: ${feat.properties?.parcel_code} (shift ${feat.properties?.displacement_m ?? "?"} m)`,
+            { sticky: true }
+          );
+        },
+      }).addTo(map);
+    }
+
+    // 3. Land Features (buildings, roads, trees)
+    if (visibility.landFeatures && gjLayers.land_features) {
+      layersRef.current.features = L.geoJSON(gjLayers.land_features, {
+        style: (feat) => {
+          const cls = feat?.properties?.land_class;
+          const color =
+            cls === "building"
+              ? "#8B45F7"
+              : cls === "tree_canopy"
+              ? "#4E9F6E"
+              : cls === "road"
+              ? "#B8AF9C"
+              : "#E9E2D3";
+          return { color, weight: 1, fillOpacity: 0.18 };
+        },
+        onEachFeature: (feat, lyr) => {
+          lyr.bindTooltip(`${feat.properties?.land_class} (${Math.round((feat.properties?.rf_confidence || 0) * 100)}%)`);
+        },
+      }).addTo(map);
+    }
+
+    // 4. Parcels Final (Editable HITL layer with 5 Boundary States)
+    if (visibility.parcelsFinal && gjLayers.parcels_final) {
+      const pLayer = L.geoJSON(gjLayers.parcels_final, {
+        style: (feat) => {
+          const state = (feat?.properties?.boundary_state || "ai_detected") as BoundaryState;
+          const meta = BOUNDARY_STATE_META[state] || BOUNDARY_STATE_META.ai_detected;
+          const pcode = feat?.properties?.parcel_code;
+          const isSelected = pcode === selectedParcelCode || mergeSelection.includes(pcode);
+          return {
+            color: isSelected ? "#facc15" : meta.color,
+            weight: isSelected ? 3.5 : 2.2,
+            dashArray: meta.dashed ? "6, 6" : undefined,
+            fillColor: meta.color,
+            fillOpacity: isSelected ? 0.35 : 0.18,
+          };
+        },
+        onEachFeature: (feat, lyr) => {
+          const props = feat.properties || {};
+          lyr.bindTooltip(
+            `${props.parcel_code} | ${props.boundary_state} | ${props.area_sqm} m²`,
+            { sticky: true }
+          );
+          lyr.on("click", (ev) => {
+            L.DomEvent.stopPropagation(ev);
+            if (ev.originalEvent.shiftKey) {
+              onToggleMergeParcel(props.parcel_code);
+            } else {
+              onSelectParcel(props);
+            }
+          });
+          lyr.on("pm:edit", (ev: any) => {
+            const editedGj = ev.target.toGeoJSON();
+            onGeometryEdited(props.parcel_code, editedGj.geometry);
+          });
+        },
+      }).addTo(map);
+      layersRef.current.parcelsFinal = pLayer;
+    }
+
+    // 5. Scored Boundaries & Inferred Occluded Dashed Overlays
+    if (visibility.boundaries && gjLayers.boundaries) {
+      const filtered = {
+        ...gjLayers.boundaries,
+        features: (gjLayers.boundaries.features || []).filter((f: any) =>
+          visibility.inferredOnly ? f.properties?.boundary_state === "inferred_occluded" : true
+        ),
+      };
+      layersRef.current.boundaries = L.geoJSON(filtered, {
+        style: (feat) => {
+          const props = feat?.properties || {};
+          const isOcc = props.boundary_state === "inferred_occluded" || props.is_occluded;
+          const color = visibility.confidenceHeatmap
+            ? confidenceColor(Number(props.confidence_score ?? 0.5))
+            : isOcc
+            ? "#dc2626"
+            : "#8B45F7";
+          return {
+            color,
+            weight: isOcc ? 3 : 2,
+            dashArray: isOcc ? "7, 5" : undefined,
+          };
+        },
+        onEachFeature: (feat, lyr) => {
+          const p = feat.properties || {};
+          lyr.bindPopup(
+            `<div style="font-size:12px"><b>${p.boundary_code}</b> (${p.parcel_code})<br/>` +
+              `State: <b>${p.boundary_state}</b><br/>` +
+              `Confidence: <b>${p.confidence_score}</b> (${p.confidence_status})<br/>` +
+              `${p.is_occluded ? `<span style="color:#dc2626">Occlusion: ${p.occlusion_reason}</span>` : "Observed feature"}</div>`
+          );
+        },
+      }).addTo(map);
+    }
+
+    // 6. Encroachment Alerts
+    if (visibility.encroachments && gjLayers.encroachments) {
+      layersRef.current.encroachments = L.geoJSON(gjLayers.encroachments, {
+        style: { color: "#e11d48", weight: 2.5, fillColor: "#e11d48", fillOpacity: 0.45, dashArray: "4, 4" },
+        onEachFeature: (feat, lyr) => {
+          const p = feat.properties || {};
+          lyr.bindPopup(
+            `<div style="font-size:12px"><b style="color:#e11d48">ENCROACHMENT ALERT (${p.mismatch_code})</b><br/>` +
+              `Overlap Area: <b>${p.encroachment_area_sqm} sq. m</b><br/>` +
+              `Legacy Parcel: ${p.legacy_parcel_code}<br/>${p.suggested_action || ""}</div>`
+          );
+        },
+      }).addTo(map);
+    }
+
+    if (bounds) {
+      try {
+        map.fitBounds(bounds, { padding: [18, 18] });
+      } catch {
+        // ignore if already fitted
+      }
+    }
+  }, [mapBundle, visibility, orthophotoOpacity, selectedParcelCode, mergeSelection]);
+
+  // Update orthophoto opacity smoothly without rebuilding layers
+  useEffect(() => {
+    if (orthoRef.current) {
+      orthoRef.current.setOpacity(orthophotoOpacity);
+    }
+  }, [orthophotoOpacity]);
+
+  return (
+    <div className="relative h-full w-full rounded-2xl overflow-hidden border border-[#E9E2D3]/18 shadow-xl">
+      <div ref={containerRef} className="h-full w-full min-h-[540px]" />
+
+      {/* Top-right basemap & mode HUD */}
+      <div className="absolute top-3 right-3 z-[1000] flex flex-col items-end gap-1.5 max-w-[calc(100%-4rem)]">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 rounded-xl bg-[#182922]/90 backdrop-blur-md px-3 py-1.5 text-xs border border-[#E9E2D3]/20 shadow-lg">
+          <span className="text-[#C9C1B1] text-[11px] mr-1">Basemap:</span>
+          {availableBasemaps.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              title={b.description}
+              onClick={() => setBasemap(b.id)}
+              className={`px-2.5 py-0.5 rounded-md font-medium transition ${
+                basemap === b.id
+                  ? "bg-[#8B45F7] text-[#FAF7F1] shadow-sm"
+                  : "bg-[#263F36] text-[#E9E2D3] hover:bg-[#314F44]"
+              }`}
+            >
+              {b.label}
+            </button>
+          ))}
+        </div>
+
+        {basemapNotice && (
+          <div className="flex items-center gap-2 rounded-lg bg-amber-950/90 border border-amber-500/45 px-2.5 py-1.5 text-[11px] text-amber-200 shadow-lg backdrop-blur-md">
+            <AlertTriangle className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+            <span>{basemapNotice}</span>
+            <button
+              type="button"
+              onClick={() => setBasemapNotice(null)}
+              className="text-amber-300 hover:text-white"
+              aria-label="Dismiss basemap notice"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom-left coordinate readout */}
+      <div className="absolute bottom-3 left-3 z-[1000] rounded-lg bg-[#182922]/92 backdrop-blur-md px-3 py-1.5 text-[11px] font-mono text-[#E9E2D3] border border-[#E9E2D3]/20 shadow">
+        {coords ? `Lat: ${coords.lat} | Lon: ${coords.lng} (WGS84)` : "Move cursor over map"}
+        {mapBundle?.source_crs ? ` • Native CRS: ${mapBundle.source_crs}` : ""}
+      </div>
+    </div>
+  );
+};

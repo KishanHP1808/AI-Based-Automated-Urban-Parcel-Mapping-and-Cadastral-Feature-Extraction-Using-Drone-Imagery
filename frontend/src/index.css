@@ -1,0 +1,147 @@
+@import "leaflet/dist/leaflet.css";
+@import "@geoman-io/leaflet-geoman-free/dist/leaflet-geoman.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --geo-olive-deep: #15241e;
+  --geo-olive-900: #1b2e27;
+  --geo-olive-primary: #263f36;
+  --geo-olive-elevated: #2f4d42;
+  --geo-olive-border: rgba(233, 226, 211, 0.14);
+  --geo-beige-primary: #e9e2d3;
+  --geo-beige-bright: #f3efe6;
+  --geo-beige-muted: #b8af9c;
+  --geo-purple: #8b45f7;
+  --geo-purple-hover: #9f63fa;
+}
+
+@layer base {
+  body {
+    background-color: var(--geo-olive-900);
+    color: var(--geo-beige-primary);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  select option {
+    background-color: #1b2e27;
+    color: #e9e2d3;
+  }
+}
+
+.leaflet-container {
+  background: #172721;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* Geospatial Intelligence Command Center Canvas — Olive Green #263F36 with faint survey grid */
+.cadastral-bg {
+  background-color: #1b2e27;
+  background-image:
+    radial-gradient(ellipse 75% 55% at 64% 48%, rgba(38, 63, 54, 0.85), rgba(21, 36, 30, 0.96) 72%),
+    radial-gradient(ellipse 42% 38% at 88% 12%, rgba(139, 69, 247, 0.08), transparent 68%),
+    linear-gradient(to right, rgba(233, 226, 211, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(233, 226, 211, 0.035) 1px, transparent 1px),
+    linear-gradient(to right, rgba(233, 226, 211, 0.065) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(233, 226, 211, 0.065) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 48px 48px, 48px 48px, 192px 192px, 192px 192px;
+  background-attachment: fixed;
+}
+
+@layer components {
+  .geo-panel {
+    background: rgba(29, 49, 42, 0.74);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(233, 226, 211, 0.14);
+    box-shadow: 0 14px 36px -16px rgba(10, 18, 15, 0.7);
+  }
+
+  .geo-panel-beige {
+    background: rgba(233, 226, 211, 0.94);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: #182922;
+    border: 1px solid rgba(38, 63, 54, 0.22);
+    box-shadow: 0 14px 34px -14px rgba(10, 18, 15, 0.55);
+  }
+
+  .geo-inset {
+    background: rgba(19, 33, 28, 0.78);
+    border: 1px solid rgba(233, 226, 211, 0.12);
+  }
+
+  .geo-btn-primary {
+    background-color: #8b45f7;
+    color: #faf7f1;
+    border: 1px solid rgba(164, 108, 249, 0.55);
+    box-shadow: 0 6px 18px -6px rgba(139, 69, 247, 0.55);
+    transition: background-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  }
+  .geo-btn-primary:hover:not(:disabled) {
+    background-color: #9b5ef9;
+    box-shadow: 0 8px 22px -6px rgba(139, 69, 247, 0.7);
+  }
+  .geo-btn-primary:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .geo-btn-secondary {
+    background: rgba(38, 63, 54, 0.78);
+    color: #e9e2d3;
+    border: 1px solid rgba(233, 226, 211, 0.22);
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+  .geo-btn-secondary:hover:not(:disabled) {
+    background: rgba(49, 79, 68, 0.92);
+    border-color: rgba(233, 226, 211, 0.36);
+  }
+
+  .geo-input {
+    background: rgba(19, 33, 28, 0.84);
+    color: #e9e2d3;
+    border: 1px solid rgba(233, 226, 211, 0.18);
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+  .geo-input::placeholder {
+    color: #9a9384;
+  }
+  .geo-input:focus {
+    outline: none;
+    border-color: #8b45f7;
+    box-shadow: 0 0 0 2px rgba(139, 69, 247, 0.22);
+  }
+}
+
+.cadastral-surface {
+  background: rgba(31, 52, 44, 0.78);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+/* Translucent olive glass on general cards so the rotating Earth stays gently visible behind workflows */
+main .bg-slate-900,
+main .bg-slate-900\/90,
+main .bg-slate-900\/95 {
+  background-color: rgba(31, 52, 44, 0.74) !important;
+  backdrop-filter: blur(10px);
+}
+
+/* Custom scrollbars for GIS workspace panels */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #172721;
+}
+::-webkit-scrollbar-thumb {
+  background: #365348;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #8b45f7;
+}

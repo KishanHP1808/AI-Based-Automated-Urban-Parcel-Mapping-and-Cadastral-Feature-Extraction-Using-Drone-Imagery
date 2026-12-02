@@ -1,0 +1,125 @@
+"""Environment-driven application settings for FastAPI backend."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import List, Optional
+from urllib.parse import quote_plus
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_PLACEHOLDER_PREFIXES = (
+    "your-",
+    "change-me",
+    "dev-only-replace",
+    "replace-with",
+    "<",
+)
+
+
+def is_placeholder_value(value: Optional[str]) -> bool:
+    """Return True if a secret/config string is empty or an unedited template placeholder."""
+    cleaned = (value or "").strip().lower()
+    if not cleaned:
+        return True
+    return any(cleaned.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES)
+
+
+def mask_secret(value: Optional[str]) -> Optional[str]:
+    """Return a masked preview of a secret without exposing the full credential."""
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return None
+    if len(cleaned) <= 8:
+        return "****"
+    return f"{cleaned[:4]}••••{cleaned[-4:]}"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    APP_NAME: str = "Urban Cadastral AI"
+    APP_ENV: str = "development"
+    DEBUG: bool = True
+    SECRET_KEY: str = "dev-only-replace-with-env-secret-key-min-32-chars"
+    JWT_ALGORITHM: str = "HS256"
+    JWT_EXPIRE_MINUTES: int = 720
+
+    # PostgreSQL + PostGIS credentials (primary spatial database)
+    POSTGRES_HOST: str = "localhost"
+    POSTGRES_PORT: int = 5432
+    POSTGRES_USER: str = "cadastral"
+    POSTGRES_PASSWORD: str = "cadastral"
+    POSTGRES_DB: str = "cadastral_db"
+    DATABASE_URL: Optional[str] = None
+    USE_SQLITE_DEV_FALLBACK: bool = False
+
+    # Local storage & CRS
+    DATA_DIR: str = "./data"
+    UPLOAD_DIR: str = "./data/uploads"
+    OUTPUT_DIR: str = "./data/outputs"
+    MODEL_DIR: str = "./data/models"
+    MAX_UPLOAD_MB: int = 500
+    DEFAULT_TARGET_CRS: str = "EPSG:32643"
+
+    # Local AI / SAM settings
+    SAM_MODEL_TYPE: str = "vit_b"
+    SAM_CHECKPOINT_PATH: str = "./data/models/sam_vit_b_01ec64.pth"
+    USE_FP16: bool = True
+    RANDOM_SEED: int = 42
+
+    # MapTiler interactive basemap API (server-side proxy only; never exposed in frontend)
+    MAPTILER_API_KEY: str = ""
+    MAPTILER_DEFAULT_STYLE: str = "hybrid"
+
+    # Optional Hugging Face Hub authentication for model weights
+    HF_TOKEN: str = ""
+    HF_SAM_REPO_ID: str = "ybelkada/segment-anything"
+    HF_SAM_FILENAME: str = "checkpoints/sam_vit_b_01ec64.pth"
+
+    # Optional Roboflow integration for dataset access & training
+    ROBOFLOW_API_KEY: str = ""
+    ROBOFLOW_WORKSPACE: str = ""
+    ROBOFLOW_PROJECT: str = ""
+    ROBOFLOW_VERSION: str = "1"
+
+    # Optional Google Earth Engine integration
+    GEE_ENABLED: bool = False
+    GEE_PROJECT_ID: str = ""
+    GEE_SERVICE_ACCOUNT: str = ""
+    GEE_PRIVATE_KEY_PATH: str = ""
+
+    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
+
+    @property
+    def postgres_dsn(self) -> str:
+        """Assemble PostgreSQL+psycopg DSN from POSTGRES_* credentials."""
+        user = quote_plus(self.POSTGRES_USER)
+        password = quote_plus(self.POSTGRES_PASSWORD)
+        return (
+            f"postgresql+psycopg://{user}:{password}@"
+            f"{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        )
+
+    @property
+    def effective_database_url(self) -> str:
+        """Resolve database URL from explicit DATABASE_URL, SQLite fallback, or POSTGRES_* credentials."""
+        explicit = (self.DATABASE_URL or "").strip()
+        if self.USE_SQLITE_DEV_FALLBACK:
+            if explicit.startswith("sqlite"):
+                return explicit
+            return "sqlite:///./data/dev.db"
+        if explicit:
+            return explicit
+        return self.postgres_dsn
+
+    @property
+    def cors_origin_list(self) -> List[str]:
+        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+
+    def ensure_directories(self) -> None:
+        for p in [self.DATA_DIR, self.UPLOAD_DIR, self.OUTPUT_DIR, self.MODEL_DIR]:
+            Path(p).mkdir(parents=True, exist_ok=True)
+
+
+settings = Settings()

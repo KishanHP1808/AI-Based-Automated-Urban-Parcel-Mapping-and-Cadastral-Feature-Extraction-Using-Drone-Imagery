@@ -1,0 +1,256 @@
+{
+  "version": "1.0.0",
+  "lastUpdated": "2026-11-30",
+  "intentProfiles": [
+    {
+      "id": "all",
+      "label": "All Government Schemes",
+      "shortLabel": "All Schemes",
+      "description": "Browse all central & state cadastral, drone-survey, and urban land-record schemes.",
+      "triggerTerms": []
+    },
+    {
+      "id": "urban_drone_survey",
+      "label": "Urban Drone Mapping (NAKSHA)",
+      "shortLabel": "Urban Survey (NAKSHA)",
+      "description": "Urban aerial cadastral surveys, property tax GIS, and municipal parcel mapping.",
+      "triggerTerms": [
+        "urban", "city", "town", "ward", "municipal", "naksha", "drone", "uav",
+        "orthophoto", "aerial", "parcel", "mapping", "building", "footprint"
+      ]
+    },
+    {
+      "id": "rural_property_card",
+      "label": "Rural & Abadi Property Cards (SVAMITVA)",
+      "shortLabel": "Property Cards (SVAMITVA)",
+      "description": "Abadi area drone mapping, legal property cards (Sanad), and village boundary clarity.",
+      "triggerTerms": [
+        "svamitva", "village", "rural", "abadi", "gram", "panchayat", "property card",
+        "sanad", "loan", "mortgage", "bank", "ownership", "homeowner"
+      ]
+    },
+    {
+      "id": "land_digitization",
+      "label": "Land Record Modernization (DILRMP & ULPIN)",
+      "shortLabel": "Digitization (DILRMP / ULPIN)",
+      "description": "14-digit Bhu-Aadhaar (ULPIN), cadastral map digitization, and spatial-textual linkage.",
+      "triggerTerms": [
+        "dilrmp", "ulpin", "bhu-aadhaar", "bhuaadhaar", "aadhaar", "digitize",
+        "digitization", "ror", "record of rights", "mutation", "geo-reference",
+        "georeference", "shapefile", "legacy", "alignment"
+      ]
+    },
+    {
+      "id": "karnataka_portals",
+      "label": "Karnataka Land & Civic Portals (Bhoomi / e-Swathu / Dishank)",
+      "shortLabel": "Karnataka (Bhoomi / e-Swathu)",
+      "description": "State-level land records, RTC/Pahani, Mojini survey, e-Swathu, and Dishank.",
+      "triggerTerms": [
+        "karnataka", "mysuru", "mysore", "thandavapura", "bhoomi", "rtc", "pahani",
+        "e-swathu", "eswathu", "dishank", "mojini", "khata", "e-khata", "ekhata",
+        "state", "revenue"
+      ]
+    },
+    {
+      "id": "urban_planning",
+      "label": "Urban Planning & Housing (AMRUT 2.0 / PMAY-U)",
+      "shortLabel": "Urban Civic (AMRUT / PMAY-U)",
+      "description": "GIS-based master plans, civic infrastructure, and urban housing verification.",
+      "triggerTerms": [
+        "amrut", "pmay", "housing", "subsidy", "master plan", "gis", "zoning",
+        "infrastructure", "civic", "planning", "smart city", "encroachment", "road"
+      ]
+    },
+    {
+      "id": "legal_compliance",
+      "label": "Disputes, Guardrails & Legal Validity",
+      "shortLabel": "Legal & Compliance",
+      "description": "Statutory approval boundaries, encroachment alerts, and HITL survey rules.",
+      "triggerTerms": [
+        "legal", "law", "valid", "binding", "court", "dispute", "encroachment",
+        "boundary", "advisory", "surveyor", "hitl", "verify", "official", "accuracy"
+      ]
+    }
+  ],
+  "schemeFaqs": [
+    {
+      "id": "naksha-overview",
+      "intent": "urban_drone_survey",
+      "schemeName": "NAKSHA (DLR / MoRD)",
+      "authority": "Dept. of Land Resources & Survey of India",
+      "question": "How does the NAKSHA urban drone-survey programme relate to this Urban Cadastral AI workbench?",
+      "answer": "NAKSHA (National Geospatial Knowledge-based Land Survey of Urban Habitations) uses UAV orthophotos, LiDAR/DSM, and GIS workflows to modernize urban land records. This workbench mirrors that technical pipeline—performing tiling, SAM/watershed segmentation, Random Forest land-cover classification, occlusion recovery, and ICP + Hierarchical LSA alignment against legacy cadastral vectors.",
+      "keywords": [
+        "naksha", "urban", "drone", "uav", "survey", "orthophoto", "municipal", "city",
+        "ward", "cadastral", "mapping", "pipeline"
+      ],
+      "recommendedAction": { "label": "Open Pipeline Runner", "tab": "pipeline" }
+    },
+    {
+      "id": "naksha-outputs",
+      "intent": "urban_drone_survey",
+      "schemeName": "NAKSHA Urban GIS",
+      "authority": "Urban Local Bodies (ULBs) & Revenue Dept.",
+      "question": "Which export formats from this tool align with municipal GIS and urban survey workflows?",
+      "answer": "From Exports & Reports, you can download a QGIS-ready ZIP bundle containing CRS-preserving GeoJSON, Shapefile, GeoPackage (.gpkg), KML, CSV parcel registers, GeoTIFF overlays, and .qml layer styles—suitable for inspection in municipal GIS desks alongside projected UTM coordinates.",
+      "keywords": [
+        "export", "qgis", "shapefile", "geojson", "geopackage", "kml", "ulb", "municipal",
+        "urban", "gis", "crs", "utm", "naksha"
+      ],
+      "recommendedAction": { "label": "Go to Exports & Reports", "tab": "reports" }
+    },
+    {
+      "id": "svamitva-purpose",
+      "intent": "rural_property_card",
+      "schemeName": "SVAMITVA Scheme",
+      "authority": "Ministry of Panchayati Raj & Survey of India",
+      "question": "What is the SVAMITVA scheme and how are drone orthophotos used to issue Property Cards?",
+      "answer": "SVAMITVA maps inhabited rural (Abadi) areas using high-resolution drone orthophotos to demarcate household parcels and issue official Property Cards (Sanads). Accurate parcel boundary extraction helps homeowners access institutional credit, reduce property disputes, and support Gram Panchayat development planning.",
+      "keywords": [
+        "svamitva", "property card", "sanad", "rural", "village", "abadi", "panchayat",
+        "drone", "loan", "bank", "credit", "ownership", "home"
+      ]
+    },
+    {
+      "id": "svamitva-occlusion",
+      "intent": "rural_property_card",
+      "schemeName": "SVAMITVA / Field Verification",
+      "authority": "Survey Teams & Gram Sabha",
+      "question": "How should tree canopy or roof overhang occlusions in drone imagery be handled before issuing property records?",
+      "answer": "Boundaries hidden under trees, shadows, or roof overhangs cannot be treated as finalized ground truth from aerial imagery alone. This system flags such segments as dashed red 'Inferred Occluded' boundaries with heuristic confidence scores so field surveyors can prioritize them for ground-truthing and HITL verification.",
+      "keywords": [
+        "occlusion", "tree", "canopy", "shadow", "overhang", "svamitva", "field",
+        "verify", "ground", "red", "dashed", "uncertain"
+      ],
+      "recommendedAction": { "label": "Inspect Review & Alerts", "tab": "review" }
+    },
+    {
+      "id": "dilrmp-ulpin",
+      "intent": "land_digitization",
+      "schemeName": "DILRMP & ULPIN (Bhu-Aadhaar)",
+      "authority": "Department of Land Resources (DoLR)",
+      "question": "What is ULPIN (Bhu-Aadhaar) under DILRMP, and why does accurate georeferencing matter?",
+      "answer": "ULPIN (Unique Land Parcel Identification Number) assigns a 14-digit geo-referenced ID based on the latitude/longitude coordinates of each parcel under DILRMP. Because ULPIN ties ownership records directly to spatial geometry, ungeoreferenced scans must first pass GCP georeferencing and ICP + LSA alignment to avoid coordinate shifts.",
+      "keywords": [
+        "ulpin", "bhu-aadhaar", "bhuaadhaar", "dilrmp", "14-digit", "id", "georeference",
+        "gcp", "coordinate", "digitization", "ror", "alignment"
+      ],
+      "recommendedAction": { "label": "Open Upload & GCP", "tab": "upload" }
+    },
+    {
+      "id": "dilrmp-mismatch",
+      "intent": "land_digitization",
+      "schemeName": "DILRMP Spatial Reconciliation",
+      "authority": "State Revenue & Survey Settlement Depts.",
+      "question": "How does automated mismatch detection help reconcile legacy cadastral maps with current ground reality?",
+      "answer": "Legacy paper-digitized village/ward maps often exhibit global shifts, rotation, or parcel splits/merges over decades. Module 4 & 5 align legacy vectors to UAV features via Coarse → ICP → Hierarchical LSA and classify differences into Matched, Shifted, Resized, Merged, Split, Missing, or Encroachment with exact overlap area in sq. m.",
+      "keywords": [
+        "legacy", "mismatch", "shift", "split", "merge", "dilrmp", "reconcile",
+        "old map", "digitize", "icp", "lsa", "alignment", "area"
+      ],
+      "recommendedAction": { "label": "View Alignment (ICP/LSA)", "tab": "alignment" }
+    },
+    {
+      "id": "karnataka-bhoomi-eswathu",
+      "intent": "karnataka_portals",
+      "schemeName": "Bhoomi, Mojini & e-Swathu (Karnataka)",
+      "authority": "Govt. of Karnataka (Revenue & RDPR / Municipal)",
+      "question": "How do Karnataka's Bhoomi, Mojini, e-Swathu, and Dishank portals fit into cadastral mapping projects?",
+      "answer": "In Karnataka, Bhoomi manages rural agricultural RTC/Pahani records, Mojini tracks phodi/survey applications, e-Swathu/e-Khata handles non-agricultural rural & urban property registers, and Dishank lets citizens view survey boundaries via GPS. Exported parcel polygons and CRS reports (e.g., EPSG:32643 for Mysuru) serve as analytical decision-support inputs alongside these portals.",
+      "keywords": [
+        "karnataka", "bhoomi", "mojini", "e-swathu", "eswathu", "dishank", "rtc",
+        "pahani", "khata", "e-khata", "ekhata", "mysuru", "mysore", "thandavapura", "32643"
+      ]
+    },
+    {
+      "id": "urban-amrut-pmay",
+      "intent": "urban_planning",
+      "schemeName": "AMRUT 2.0 & PMAY-U GIS",
+      "authority": "Ministry of Housing & Urban Affairs (MoHUA)",
+      "question": "Can extracted urban parcel and land-cover layers support AMRUT 2.0 GIS master plans or PMAY-U assessments?",
+      "answer": "Yes, as analytical planning inputs. The Random Forest classifier separates buildings, roads, open plots, water bodies, and tree canopy across urban blocks, helping planners assess built-up density, road encroachment buffers, and green cover for AMRUT 2.0 GIS-based master plans or PMAY-U beneficiary site screening.",
+      "keywords": [
+        "amrut", "pmay", "pmay-u", "housing", "subsidy", "master plan", "mohua",
+        "urban", "road", "building", "planning", "civic", "infrastructure", "land cover"
+      ],
+      "recommendedAction": { "label": "Open Quality & Analysis", "tab": "analysis" }
+    },
+    {
+      "id": "legal-advisory-guardrail",
+      "intent": "legal_compliance",
+      "schemeName": "Statutory Survey Compliance",
+      "authority": "Survey Settlement & Municipal Authorities",
+      "question": "Are AI-detected or auto-adjusted parcel boundaries legally valid for property registration or court disputes?",
+      "answer": "No. Every AI-detected, inferred-occluded, and auto-adjusted boundary produced by this platform is strictly an advisory analytical draft—NOT a legally surveyed or survey-grade property boundary. Legal title, mutation, or dispute resolution requires statutory field measurement and sign-off by licensed government surveyors under applicable Revenue/Municipal Acts.",
+      "keywords": [
+        "legal", "valid", "binding", "court", "dispute", "registration", "sale deed",
+        "advisory", "surveyor", "statutory", "official", "title", "proof"
+      ]
+    },
+    {
+      "id": "legal-encroachment-hitl",
+      "intent": "legal_compliance",
+      "schemeName": "HITL Audit & Encroachment Review",
+      "authority": "Municipal / Revenue GIS Analysts",
+      "question": "What is the recommended workflow when the system flags an encroachment or boundary shift?",
+      "answer": "Open Review & Alerts or Map Workspace to inspect the overlay against the orthophoto, check the confidence score and occlusion reason, adjust or split/merge polygons via Human-in-the-Loop (HITL) tools, and record verification notes. All edits remain logged in the audit trail before generating a PDF/CSV inspection dossier.",
+      "keywords": [
+        "encroachment", "dispute", "alert", "hitl", "review", "audit", "edit",
+        "split", "merge", "verify", "manually", "history"
+      ],
+      "recommendedAction": { "label": "Open Map Workspace", "tab": "map" }
+    }
+  ],
+  "defaultApplications": [
+    {
+      "id": "APP-NAKSHA-2026-0104",
+      "scheme": "NAKSHA Urban Drone Survey",
+      "applicantOrWard": "Thandavapura Ward-14 (ULB)",
+      "parcelRef": "BLOCK-01 / PARCEL-0001..0018",
+      "authority": "Municipal GIS & Dept. of Land Resources",
+      "status": "officer_review",
+      "updatedAt": "2026-11-30",
+      "remarks": "ICP + LSA alignment completed; awaiting final HITL sign-off on 2 boundary splits."
+    },
+    {
+      "id": "APP-SVAM-2026-0089",
+      "scheme": "SVAMITVA Property Card (Sanad)",
+      "applicantOrWard": "Nanjangud Abadi Cluster-B",
+      "parcelRef": "PARCEL-0011 (Abadi Plot #42)",
+      "authority": "Ministry of Panchayati Raj & Survey Dept.",
+      "status": "action_required",
+      "updatedAt": "2026-11-29",
+      "remarks": "Canopy occlusion detected along East wall; field ground-truthing measurement requested."
+    },
+    {
+      "id": "APP-MOJ-2026-0312",
+      "scheme": "Karnataka Mojini / e-Swathu Linkage",
+      "applicantOrWard": "Mysuru South Revenue Circle",
+      "parcelRef": "SY-114/2A (EPSG:32643)",
+      "authority": "Karnataka Revenue & RDPR",
+      "status": "field_survey",
+      "updatedAt": "2026-11-28",
+      "remarks": "GCP checkpoints verified (RMSE < 0.35 m); rover survey team scheduled."
+    },
+    {
+      "id": "APP-ULPIN-2026-0471",
+      "scheme": "DILRMP ULPIN (Bhu-Aadhaar) Issuance",
+      "applicantOrWard": "MIT Institutional Layout Zone",
+      "parcelRef": "PARCEL-0004 (14-Digit ID Pending)",
+      "authority": "State Survey Settlement & DoLR",
+      "status": "approved",
+      "updatedAt": "2026-11-26",
+      "remarks": "Spatial geometry reconciled and ULPIN draft dossier exported."
+    },
+    {
+      "id": "APP-PMAY-2026-0219",
+      "scheme": "PMAY-U / AMRUT 2.0 GIS Screening",
+      "applicantOrWard": "Ward-09 Civic Housing Pocket",
+      "parcelRef": "PARCEL-0023",
+      "authority": "Urban Local Body / MoHUA",
+      "status": "verification",
+      "updatedAt": "2026-11-25",
+      "remarks": "Orthophoto uploaded; checking road setback and non-encroachment buffers."
+    }
+  ]
+}

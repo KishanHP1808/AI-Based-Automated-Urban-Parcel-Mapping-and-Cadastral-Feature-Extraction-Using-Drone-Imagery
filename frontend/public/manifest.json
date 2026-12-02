@@ -1,0 +1,9 @@
+{
+  "name": "Urban Cadastral AI Workbench",
+  "short_name": "Cadastral AI",
+  "description": "AI-Based Automated Urban Parcel Mapping & Cadastral Feature Extraction with offline scheme guidance.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#263F36",
+  "theme_color": "#8B45F7"
+}

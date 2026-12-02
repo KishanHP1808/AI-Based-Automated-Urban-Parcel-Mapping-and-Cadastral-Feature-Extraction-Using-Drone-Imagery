@@ -1,0 +1,615 @@
+import React, { useEffect, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  BrainCircuit,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardList,
+  Compass,
+  FileText,
+  FlaskConical,
+  FolderKanban,
+  Globe2,
+  LayoutDashboard,
+  Map as MapIcon,
+  Menu,
+  Settings as SettingsIcon,
+  ShieldAlert,
+  UploadCloud,
+  Wifi,
+  WifiOff,
+  X,
+} from "lucide-react";
+import { Alignment } from "./pages/Alignment";
+import { Analysis } from "./pages/Analysis";
+import { Dashboard } from "./pages/Dashboard";
+import { Experiments } from "./pages/Experiments";
+import { MapWorkspace } from "./pages/MapWorkspace";
+import { Pipeline } from "./pages/Pipeline";
+import { Projects } from "./pages/Projects";
+import { Reports } from "./pages/Reports";
+import { Review } from "./pages/Review";
+import { Settings } from "./pages/Settings";
+import { Training } from "./pages/Training";
+import { Upload } from "./pages/Upload";
+import { ApplicationTracker } from "./components/ApplicationTracker";
+import { PageHeader } from "./components/CommandPrimitives";
+import { RotatingEarthBackground } from "./components/RotatingEarthBackground";
+import { SchemeFaqSection } from "./components/SchemeFaqSection";
+import { api, getToken, setToken } from "./services/api";
+import {
+  inspectOfflineStatus,
+  OfflineStatus,
+  refreshSchemesOfflineCache,
+} from "./services/offlineCache";
+import { ProjectDTO, RunDTO } from "./types";
+
+const NAV_ITEMS = [
+  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { id: "map", label: "Map Workspace", icon: MapIcon },
+  { id: "projects", label: "Projects", icon: FolderKanban },
+  { id: "upload", label: "Upload & GCP", icon: UploadCloud },
+  { id: "pipeline", label: "Pipeline Runner", icon: Activity },
+  { id: "review", label: "Review & Alerts", icon: AlertTriangle },
+  { id: "alignment", label: "Alignment (ICP/LSA)", icon: Compass },
+  { id: "analysis", label: "Quality & Time Saved", icon: BarChart3 },
+  { id: "experiments", label: "Evaluation & Ablation", icon: FlaskConical },
+  { id: "training", label: "RF Training", icon: BrainCircuit },
+  { id: "reports", label: "Exports & Reports", icon: FileText },
+  { id: "tracker", label: "Application Tracker", icon: ClipboardList },
+  { id: "settings", label: "Settings", icon: SettingsIcon },
+];
+
+export function App() {
+  const [user, setUser] = useState<any>(null);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [email, setEmail] = useState("analyst@mitvtu.edu.in");
+  const [password, setPassword] = useState("cadastral2026");
+  const [fullName, setFullName] = useState("");
+  const [authErr, setAuthErr] = useState<string | null>(null);
+
+  const [tab, setTab] = useState("dashboard");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [projects, setProjects] = useState<ProjectDTO[]>([]);
+  const [activeProject, setActiveProject] = useState<ProjectDTO | null>(null);
+  const [activeRun, setActiveRun] = useState<RunDTO | null>(null);
+  const [offlineGuideOpen, setOfflineGuideOpen] = useState(false);
+  const [offlineStatus, setOfflineStatus] = useState<OfflineStatus>({
+    online: typeof navigator !== "undefined" ? navigator.onLine : true,
+    swSupported: typeof navigator !== "undefined" && "serviceWorker" in navigator,
+    swActive: false,
+    schemesCached: false,
+  });
+
+  useEffect(() => {
+    const syncStatus = async () => {
+      const st = await inspectOfflineStatus();
+      setOfflineStatus(st);
+    };
+    syncStatus();
+    const timer = window.setTimeout(syncStatus, 1500);
+    const onNetChange = () => {
+      syncStatus();
+      if (navigator.onLine) {
+        refreshSchemesOfflineCache().then(() => syncStatus());
+      }
+    };
+    window.addEventListener("online", onNetChange);
+    window.addEventListener("offline", onNetChange);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("online", onNetChange);
+      window.removeEventListener("offline", onNetChange);
+    };
+  }, []);
+
+  const refreshProjects = async () => {
+    try {
+      const list = await api.listProjects();
+      setProjects(list);
+      try {
+        localStorage.setItem("cadastral_ai_projects_cache", JSON.stringify(list));
+      } catch {
+        // ignore storage quota
+      }
+      if (list.length > 0 && !activeProject) {
+        setActiveProject(list[0]);
+      }
+    } catch {
+      const cachedRaw = localStorage.getItem("cadastral_ai_projects_cache");
+      if (cachedRaw) {
+        const list = JSON.parse(cachedRaw) as ProjectDTO[];
+        setProjects(list);
+        if (list.length > 0 && !activeProject) {
+          setActiveProject(list[0]);
+        }
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!getToken()) return;
+    api
+      .me()
+      .then(async (u) => {
+        setUser(u);
+        try {
+          localStorage.setItem("cadastral_ai_user_cache", JSON.stringify(u));
+        } catch {
+          // ignore
+        }
+        await refreshProjects();
+      })
+      .catch(async (err: any) => {
+        const msg = String(err?.message || "");
+        if (!navigator.onLine || /Failed to fetch|NetworkError|Offline|502|503/i.test(msg)) {
+          const cachedUser = localStorage.getItem("cadastral_ai_user_cache");
+          if (cachedUser) {
+            setUser(JSON.parse(cachedUser));
+            await refreshProjects();
+            return;
+          }
+        }
+        setToken(null);
+      });
+  }, []);
+
+  const handleAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthErr(null);
+    try {
+      const res =
+        authMode === "login"
+          ? await api.login(email, password)
+          : await api.register(email, fullName || "Cadastral Analyst", password);
+      setToken(res.access_token);
+      setUser(res.user);
+      try {
+        localStorage.setItem("cadastral_ai_user_cache", JSON.stringify(res.user));
+      } catch {
+        // ignore
+      }
+      await refreshProjects();
+    } catch (ex: any) {
+      setAuthErr(ex.message);
+    }
+  };
+
+  const handleLogout = () => {
+    setToken(null);
+    localStorage.removeItem("cadastral_ai_user_cache");
+    localStorage.removeItem("cadastral_ai_projects_cache");
+    setUser(null);
+    setProjects([]);
+    setActiveProject(null);
+    setActiveRun(null);
+  };
+
+  const handleSelectNav = (id: string) => {
+    setTab(id);
+    setMobileMenuOpen(false);
+  };
+
+  const activeNavLabel = NAV_ITEMS.find((n) => n.id === tab)?.label || "Dashboard";
+
+  if (!user && offlineGuideOpen) {
+    return (
+      <div className="relative min-h-screen cadastral-bg text-[#E9E2D3] flex flex-col">
+        <RotatingEarthBackground variant="workspace" />
+        <header className="relative z-10 bg-[#182922]/90 backdrop-blur-md border-b border-[#E9E2D3]/15 px-5 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#8B45F7]/20 border border-[#8B45F7]/40 text-[#C49BFF]">
+              <Globe2 className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="font-semibold text-[#F3EFE6]">
+                Offline-Capable Government Schemes &amp; Application Guide
+              </div>
+              <div className="text-[11px] text-[#C9C1B1] flex items-center gap-1.5">
+                {offlineStatus.online ? (
+                  <Wifi className="h-3 w-3 text-emerald-300" />
+                ) : (
+                  <WifiOff className="h-3 w-3 text-amber-300" />
+                )}
+                <span>
+                  {offlineStatus.schemesCached
+                    ? "Cached via Service Worker for low-connectivity field access"
+                    : "Local fallback active"}
+                </span>
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOfflineGuideOpen(false)}
+            className="geo-btn-primary rounded-lg px-3.5 py-1.5 text-xs font-semibold"
+          >
+            Back to Sign In
+          </button>
+        </header>
+        <main className="relative z-10 flex-1 overflow-y-auto p-5 sm:p-6 max-w-6xl w-full mx-auto space-y-6">
+          <ApplicationTracker activeProject={null} />
+          <SchemeFaqSection activeProject={null} />
+        </main>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="relative min-h-screen cadastral-bg flex items-center justify-center p-5 sm:p-8 overflow-hidden">
+        <RotatingEarthBackground variant="auth" />
+        <div className="relative z-10 w-full max-w-md rounded-2xl geo-panel p-7 space-y-6">
+          <div className="border-b border-[#E9E2D3]/15 pb-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[10px] font-mono text-[#C49BFF] uppercase tracking-[0.16em]">
+                <Globe2 className="h-3.5 w-3.5 text-[#8B45F7]" />
+                <span>MIT Thandavapura • VTU</span>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${
+                  offlineStatus.online
+                    ? "border-[#E9E2D3]/20 bg-[#263F36]/80 text-[#E9E2D3]"
+                    : "border-amber-500/40 bg-amber-950/60 text-amber-200"
+                }`}
+              >
+                {offlineStatus.online ? <Wifi className="h-3 w-3 text-emerald-300" /> : <WifiOff className="h-3 w-3" />}
+                {offlineStatus.online
+                  ? offlineStatus.schemesCached
+                    ? "Offline Cache Ready"
+                    : "Online"
+                  : "Offline Mode"}
+              </span>
+            </div>
+            <h1 className="mt-2.5 text-xl font-semibold tracking-tight text-[#F3EFE6]">
+              Urban Cadastral AI Command Center
+            </h1>
+            <p className="mt-1.5 text-xs leading-relaxed text-[#C9C1B1]">
+              Geospatial Intelligence Platform for Automated Urban Parcel Mapping &amp; Cadastral Feature Extraction Using UAV Orthophotos.
+            </p>
+          </div>
+
+          <form onSubmit={handleAuth} className="space-y-3.5 text-xs">
+            {authMode === "register" && (
+              <div className="space-y-1">
+                <label className="block text-[11px] font-medium text-[#E9E2D3]">Full Name</label>
+                <input
+                  required
+                  placeholder="Full Name"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  className="geo-input w-full rounded-lg px-3 py-2.5"
+                />
+              </div>
+            )}
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-[#E9E2D3]">Institutional Email</label>
+              <input
+                required
+                type="email"
+                placeholder="Email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="geo-input w-full rounded-lg px-3 py-2.5"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-[#E9E2D3]">Password</label>
+              <input
+                required
+                type="password"
+                placeholder="Password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="geo-input w-full rounded-lg px-3 py-2.5"
+              />
+            </div>
+            {authErr && (
+              <div className="rounded-lg border border-red-500/40 bg-red-950/50 px-3 py-2 text-red-200">
+                {authErr}
+              </div>
+            )}
+            <button
+              type="submit"
+              className="geo-btn-primary w-full rounded-lg py-2.5 font-semibold"
+            >
+              {authMode === "login" ? "Sign In to Command Center" : "Create Analyst Account"}
+            </button>
+          </form>
+
+          <div className="space-y-2.5 pt-3 border-t border-[#E9E2D3]/15">
+            <button
+              type="button"
+              onClick={() => setOfflineGuideOpen(true)}
+              className="geo-btn-secondary w-full rounded-lg py-2 text-[11px] font-medium"
+            >
+              Open Cached Schemes FAQ &amp; Application Tracker (Works Offline)
+            </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#B8AF9C]">
+              <span>Seeded: analyst@mitvtu.edu.in / cadastral2026</span>
+              <button
+                type="button"
+                onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}
+                className="text-[#C49BFF] hover:text-[#E9E2D3] hover:underline font-medium"
+              >
+                {authMode === "login" ? "Register" : "Back to Login"}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative min-h-screen cadastral-bg text-[#E9E2D3] flex flex-col">
+      <RotatingEarthBackground variant="workspace" />
+
+      {/* Compact Command Header */}
+      <header className="relative z-20 bg-[#172822]/90 backdrop-blur-md border-b border-[#E9E2D3]/14 px-4 sm:px-5 py-2 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            aria-label="Toggle navigation menu"
+            className="lg:hidden rounded-lg border border-[#E9E2D3]/20 bg-[#263F36]/75 p-1.5 text-[#E9E2D3] hover:border-[#8B45F7]"
+          >
+            {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          </button>
+
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="hidden sm:flex h-7 w-7 items-center justify-center rounded-lg bg-[#8B45F7]/20 border border-[#8B45F7]/40 text-[#C49BFF] shrink-0">
+              <Globe2 className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold tracking-tight text-[#F3EFE6] truncate">
+                  Urban Cadastral AI
+                </span>
+                <span className="hidden md:inline text-[#E9E2D3]/30">/</span>
+                <span className="hidden md:inline text-xs font-medium text-[#C49BFF] truncate">
+                  {activeNavLabel}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Advisory Notice + Live Project / Dataset / System Telemetry */}
+        <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
+          <div
+            className="hidden xl:flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-950/40 px-2.5 py-1 text-amber-200/95"
+            title="AI-detected, inferred-occluded, and auto-adjusted boundaries are advisory analytical drafts ONLY — NOT legally surveyed property boundaries."
+          >
+            <ShieldAlert className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+            <span>
+              <b className="text-amber-200">Advisory Drafts Only</b> — Not survey-grade legal boundaries
+            </span>
+          </div>
+
+          {activeProject && (
+            <div className="flex items-center gap-1.5 rounded-md border border-[#E9E2D3]/18 bg-[#263F36]/80 px-2.5 py-1 text-[#E9E2D3]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#8B45F7]" />
+              <span className="truncate max-w-[160px] sm:max-w-[220px] font-medium">
+                {activeProject.name}
+              </span>
+              <span className="hidden sm:inline font-mono text-[10px] text-[#C49BFF]">
+                {activeProject.target_crs}
+              </span>
+              <span className="hidden md:inline text-[#C9C1B1]">
+                • {activeProject.dataset_count} DS
+              </span>
+              {activeProject.latest_run_status && (
+                <span className="hidden md:inline rounded bg-[#182922] px-1.5 py-0.2 font-mono text-[10px] text-[#E9E2D3]">
+                  {activeProject.latest_run_status}
+                </span>
+              )}
+            </div>
+          )}
+
+          <span
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium ${
+              offlineStatus.online
+                ? "border-[#E9E2D3]/18 bg-[#263F36]/75 text-[#E9E2D3]"
+                : "border-amber-500/40 bg-amber-950/70 text-amber-200"
+            }`}
+            title="Service Worker caches scheme FAQs and application defaults for limited-connectivity field use"
+          >
+            {offlineStatus.online ? (
+              <Wifi className="h-3 w-3 text-emerald-300" />
+            ) : (
+              <WifiOff className="h-3 w-3" />
+            )}
+            <span className="hidden sm:inline">
+              {offlineStatus.online
+                ? offlineStatus.schemesCached
+                  ? "Online • Schemes Cached"
+                  : "Online"
+                : "Offline • Cached"}
+            </span>
+          </span>
+
+          <button
+            type="button"
+            onClick={() => handleSelectNav("settings")}
+            className="hidden sm:flex items-center gap-1.5 rounded-md border border-[#E9E2D3]/15 bg-[#263F36]/60 hover:border-[#8B45F7]/60 px-2.5 py-1 text-[11px] text-[#E9E2D3] transition"
+            title={user.email}
+          >
+            <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[#8B45F7] text-[9px] font-bold text-[#FAF7F1]">
+              {String(user.full_name || user.email || "A").charAt(0).toUpperCase()}
+            </span>
+            <span className="hidden lg:inline max-w-[110px] truncate">{user.full_name}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Sub-header compact legal guardrail on smaller viewports where xl inline pill is hidden */}
+      <div className="xl:hidden relative z-10 bg-amber-950/45 border-b border-amber-500/25 px-4 py-1 text-[10px] text-amber-100/90 flex items-center gap-1.5">
+        <ShieldAlert className="h-3 w-3 text-amber-300 shrink-0" />
+        <span>
+          <b>Advisory Non-Legal Drafts Only:</b> AI-detected, inferred-occluded, and auto-adjusted boundaries are NOT survey-grade legal property boundaries.
+        </span>
+      </div>
+
+      <div className="relative z-10 flex flex-1 overflow-hidden">
+        {/* Mobile Slide-over Backdrop */}
+        {mobileMenuOpen && (
+          <div
+            onClick={() => setMobileMenuOpen(false)}
+            className="lg:hidden fixed inset-0 z-30 bg-[#0E1A15]/70 backdrop-blur-sm"
+          />
+        )}
+
+        {/* Sidebar Navigation */}
+        <aside
+          className={`${
+            mobileMenuOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
+          } ${
+            sidebarCollapsed ? "lg:w-[72px]" : "lg:w-64"
+          } fixed lg:static inset-y-0 left-0 z-40 w-64 shrink-0 border-r border-[#E9E2D3]/14 bg-[#192B24]/92 backdrop-blur-md flex flex-col justify-between p-3 transition-all duration-200`}
+        >
+          <div className="space-y-1 overflow-y-auto pr-0.5">
+            <div className="flex items-center justify-between px-2 py-2 mb-2 border-b border-[#E9E2D3]/12">
+              {!sidebarCollapsed ? (
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-[#F3EFE6] tracking-wide uppercase">
+                    Command Modules
+                  </div>
+                  <div className="text-[10px] font-mono text-[#B8AF9C] mt-0.5 truncate">
+                    SAM + RF + ICP/LSA + HITL
+                  </div>
+                </div>
+              ) : (
+                <div className="mx-auto text-[10px] font-mono text-[#C49BFF]">GIS</div>
+              )}
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed((c) => !c)}
+                aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+                className="hidden lg:inline-flex rounded-md border border-[#E9E2D3]/15 bg-[#263F36]/70 p-1 text-[#C9C1B1] hover:text-[#F3EFE6] hover:border-[#8B45F7]/60 transition"
+              >
+                {sidebarCollapsed ? (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+
+            {NAV_ITEMS.map((item) => {
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => handleSelectNav(item.id)}
+                  title={sidebarCollapsed ? item.label : undefined}
+                  className={`group relative w-full flex items-center ${
+                    sidebarCollapsed ? "lg:justify-center lg:px-2" : "gap-2.5 px-2.5"
+                  } rounded-lg py-2 text-xs font-medium transition ${
+                    active
+                      ? "bg-[#8B45F7]/20 text-[#FAF7F1] border border-[#8B45F7]/50 shadow-sm"
+                      : "text-[#D5CCB9] border border-transparent hover:bg-[#263F36]/80 hover:text-[#FAF7F1]"
+                  }`}
+                >
+                  {active && (
+                    <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-[#8B45F7]" />
+                  )}
+                  <item.icon
+                    className={`h-4 w-4 shrink-0 transition ${
+                      active
+                        ? "text-[#C49BFF]"
+                        : "text-[#B8AF9C] group-hover:text-[#E9E2D3]"
+                    }`}
+                  />
+                  <span className={`truncate ${sidebarCollapsed ? "lg:hidden" : ""}`}>
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="border-t border-[#E9E2D3]/12 pt-3 px-2 text-[11px] text-[#C9C1B1]">
+            {!sidebarCollapsed ? (
+              <>
+                <div className="truncate font-medium text-[#F3EFE6]">{user.full_name}</div>
+                <div className="truncate text-[#B8AF9C] text-[10px]">{user.email}</div>
+              </>
+            ) : (
+              <div className="flex justify-center">
+                <span
+                  className="flex h-7 w-7 items-center justify-center rounded-full bg-[#8B45F7]/25 border border-[#8B45F7]/40 text-xs font-semibold text-[#F3EFE6]"
+                  title={`${user.full_name} (${user.email})`}
+                >
+                  {String(user.full_name || "A").charAt(0).toUpperCase()}
+                </span>
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* Main Workspace Content */}
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className="mx-auto max-w-[1440px]">
+            {tab === "dashboard" && (
+              <Dashboard
+                activeProject={activeProject}
+                onSelectProject={setActiveProject}
+                onNavigate={handleSelectNav}
+                onRefreshProjects={refreshProjects}
+              />
+            )}
+            {tab === "projects" && (
+              <Projects
+                projects={projects}
+                activeProject={activeProject}
+                onSelectProject={setActiveProject}
+                onRefreshProjects={refreshProjects}
+              />
+            )}
+            {tab === "upload" && <Upload activeProject={activeProject} />}
+            {tab === "pipeline" && (
+              <Pipeline
+                activeProject={activeProject}
+                activeRun={activeRun}
+                onSelectRun={setActiveRun}
+                onNavigate={handleSelectNav}
+              />
+            )}
+            {tab === "map" && (
+              <MapWorkspace
+                activeProject={activeProject}
+                activeRun={activeRun}
+                onSelectRun={setActiveRun}
+              />
+            )}
+            {tab === "review" && <Review activeRun={activeRun} onNavigate={handleSelectNav} />}
+            {tab === "alignment" && <Alignment activeRun={activeRun} />}
+            {tab === "analysis" && <Analysis activeRun={activeRun} />}
+            {tab === "experiments" && (
+              <Experiments activeProject={activeProject} activeRun={activeRun} />
+            )}
+            {tab === "training" && <Training />}
+            {tab === "reports" && <Reports activeRun={activeRun} />}
+            {tab === "tracker" && (
+              <div className="space-y-6">
+                <PageHeader
+                  eyebrow="Lifecycle Tracking • Land & Civic Schemes"
+                  title="Application Tracker"
+                  subtitle="Monitor cadastral survey, property card, and ULPIN applications across each statutory verification stage."
+                />
+                <ApplicationTracker activeProject={activeProject} />
+              </div>
+            )}
+            {tab === "settings" && <Settings user={user} onLogout={handleLogout} />}
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+export default App;
