@@ -1,0 +1,46 @@
+name: Frontend Build & Docker CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  frontend-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install and build React + TypeScript + Vite frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Verify no API keys or direct MapTiler URLs in frontend bundle
+        run: |
+          ! grep -rn "api.maptiler.com" frontend/src frontend/dist
+          ! grep -rn "VITE_MAPTILER_API_KEY" frontend/src frontend/dist
+
+  docker-validate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Docker Compose configuration
+        run: |
+          docker compose config --quiet
+
+      - name: Build Frontend Docker image
+        run: |
+          docker build -f docker/Dockerfile.frontend -t urban-cadastral-ai-frontend:ci .
