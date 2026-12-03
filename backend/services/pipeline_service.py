@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import gc
 import json
 import threading
 import traceback
@@ -424,12 +426,37 @@ def execute_pipeline_job_sync(run_id: int) -> None:
         db.commit()
     finally:
         db.close()
+        gc.collect()
+
+
+_EXECUTOR_LOCK = threading.Lock()
+_PIPELINE_EXECUTOR: Optional[ThreadPoolExecutor] = None
+
+
+def _get_pipeline_executor() -> ThreadPoolExecutor:
+    global _PIPELINE_EXECUTOR
+    with _EXECUTOR_LOCK:
+        if _PIPELINE_EXECUTOR is None:
+            workers = max(1, int(settings.PIPELINE_MAX_WORKERS or 1))
+            _PIPELINE_EXECUTOR = ThreadPoolExecutor(
+                max_workers=workers,
+                thread_name_prefix="cadastral_pipeline",
+            )
+        return _PIPELINE_EXECUTOR
+
+
+def shutdown_pipeline_executor() -> None:
+    """Cleanly tear down the bounded pipeline worker pool on shutdown."""
+    global _PIPELINE_EXECUTOR
+    with _EXECUTOR_LOCK:
+        if _PIPELINE_EXECUTOR is not None:
+            _PIPELINE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+            _PIPELINE_EXECUTOR = None
 
 
 def launch_pipeline_job_async(run_id: int) -> None:
-    """Spawn background worker thread for a ProcessingRun."""
-    t = threading.Thread(target=execute_pipeline_job_sync, args=(run_id,), daemon=True)
-    t.start()
+    """Submit ProcessingRun to a bounded worker pool to prevent memory exhaustion under concurrency."""
+    _get_pipeline_executor().submit(execute_pipeline_job_sync, run_id)
 
 
 def build_leaflet_geojson_bundle(run_id: int, db) -> Dict[str, Any]:

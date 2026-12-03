@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -85,7 +86,7 @@ async def upload_dataset(
         raise HTTPException(status_code=400, detail="Invalid dataset_kind.")
 
     saved_path = await save_uploaded_file(file, project_id, dataset_kind)
-    meta = inspect_uploaded_dataset(saved_path, dataset_kind, project.target_crs)
+    meta = await run_in_threadpool(inspect_uploaded_dataset, saved_path, dataset_kind, project.target_crs)
 
     effective_tag = "SYNTHETIC_TEST_ONLY" if meta["dataset_tag"] == "SYNTHETIC_TEST_ONLY" else dataset_tag
     ds = Dataset(
@@ -137,10 +138,18 @@ def dataset_preview_image(
     if kind in {"original", "enhanced", "edge_map", "shadow_map"}:
         cand = prev_dir / f"{kind}.png"
         if cand.is_file():
-            return Response(content=cand.read_bytes(), media_type="image/png")
+            return Response(
+                content=cand.read_bytes(),
+                media_type="image/png",
+                headers={"Cache-Control": "private, max-age=300"},
+            )
 
     png_bytes = render_raster_png_bytes(file_p)
-    return Response(content=png_bytes, media_type="image/png")
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=300"},
+    )
 
 
 @router.post("/api/datasets/{dataset_id}/georeference")

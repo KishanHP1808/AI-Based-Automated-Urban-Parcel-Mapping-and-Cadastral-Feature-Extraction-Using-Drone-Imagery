@@ -31,7 +31,7 @@ export interface SchemeCatalogPayload {
 }
 
 const CATALOG_LOCAL_BACKUP_KEY = "cadastral_ai_schemes_catalog_backup_v1";
-export const SCHEME_CACHE_NAME = "cadastral-schemes-v1";
+export const SCHEME_CACHE_NAME = "cadastral-schemes-v2";
 export const SCHEME_CATALOG_URL = "/data/schemes-catalog.json";
 
 export interface OfflineStatus {

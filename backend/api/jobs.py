@@ -9,7 +9,8 @@ import numpy as np
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from rasterio.transform import Affine
-from shapely.geometry import Polygon, mapping
+from shapely import make_valid
+from shapely.geometry import MultiPolygon, Polygon, mapping
 from pyproj import Transformer
 from sqlalchemy.orm import Session
 
@@ -240,7 +241,12 @@ def interactive_prompt_segment(
     world_pts = [transform @ (float(pt[0][0]), float(pt[0][1])) for pt in cnt]
     if len(world_pts) < 3:
         raise HTTPException(status_code=400, detail="Prompted contour has fewer than 3 vertices.")
-    poly = conditional_orthogonalize_polygon(Polygon(world_pts).simplify(0.35, preserve_topology=True))
+    raw_poly = make_valid(Polygon(world_pts))
+    if isinstance(raw_poly, MultiPolygon):
+        raw_poly = max(raw_poly.geoms, key=lambda g: g.area)
+    if not isinstance(raw_poly, Polygon) or raw_poly.is_empty:
+        raise HTTPException(status_code=400, detail="Prompted contour did not form a valid parcel polygon.")
+    poly = conditional_orthogonalize_polygon(raw_poly.simplify(0.35, preserve_topology=True))
     poly_wgs = reproject_geometry(poly, to_wgs84)
 
     return {

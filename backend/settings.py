@@ -17,6 +17,16 @@ _PLACEHOLDER_PREFIXES = (
 )
 
 
+def normalize_database_url(url: str) -> str:
+    """Normalize PaaS postgres:// or bare postgresql:// URLs to SQLAlchemy psycopg3 dialect."""
+    cleaned = (url or "").strip()
+    if cleaned.startswith("postgres://"):
+        return "postgresql+psycopg://" + cleaned[len("postgres://") :]
+    if cleaned.startswith("postgresql://"):
+        return "postgresql+psycopg://" + cleaned[len("postgresql://") :]
+    return cleaned
+
+
 def is_placeholder_value(value: Optional[str]) -> bool:
     """Return True if a secret/config string is empty or an unedited template placeholder."""
     cleaned = (value or "").strip().lower()
@@ -39,9 +49,13 @@ class Settings(BaseSettings):
     APP_NAME: str = "Urban Cadastral AI"
     APP_ENV: str = "development"
     DEBUG: bool = True
+    PORT: int = 8000
     SECRET_KEY: str = "dev-only-replace-with-env-secret-key-min-32-chars"
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_MINUTES: int = 720
+    PIPELINE_MAX_WORKERS: int = 1
+    SERVE_FRONTEND_DIST: bool = True
+    FRONTEND_DIST_DIR: str = "./frontend/dist"
 
     # PostgreSQL + PostGIS credentials (primary spatial database)
     POSTGRES_HOST: str = "localhost"
@@ -96,6 +110,7 @@ class Settings(BaseSettings):
     DEVICE_SESSION_EXPIRE_DAYS: int = 30
 
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
+    CORS_ORIGIN_REGEX: str = ""
 
     @property
     def postgres_dsn(self) -> str:
@@ -110,7 +125,7 @@ class Settings(BaseSettings):
     @property
     def effective_database_url(self) -> str:
         """Resolve database URL from explicit DATABASE_URL, SQLite fallback, or POSTGRES_* credentials."""
-        explicit = (self.DATABASE_URL or "").strip()
+        explicit = normalize_database_url(self.DATABASE_URL or "")
         if self.USE_SQLITE_DEV_FALLBACK:
             if explicit.startswith("sqlite"):
                 return explicit

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   CheckCircle,
   Eye,
@@ -14,14 +14,31 @@ import {
 } from "lucide-react";
 import { BoundaryBadge, BoundaryLegend } from "../components/BoundaryBadge";
 import { EmptyState } from "../components/CommandPrimitives";
-import { Dsm3DPreview } from "../components/Dsm3DPreview";
-import { ExplainabilityPanel } from "../components/ExplainabilityPanel";
-import { SwipeComparison } from "../components/SwipeComparison";
 import { CadastralMap, LayerVisibility } from "../map/CadastralMap";
-import { OpenFreeMapView } from "../map/OpenFreeMapView";
-import { OpenLayersMapView } from "../map/OpenLayersMapView";
 import { api } from "../services/api";
 import { ProjectDTO, RunDTO } from "../types";
+
+const Dsm3DPreview = lazy(() =>
+  import("../components/Dsm3DPreview").then((m) => ({ default: m.Dsm3DPreview }))
+);
+const ExplainabilityPanel = lazy(() =>
+  import("../components/ExplainabilityPanel").then((m) => ({ default: m.ExplainabilityPanel }))
+);
+const SwipeComparison = lazy(() =>
+  import("../components/SwipeComparison").then((m) => ({ default: m.SwipeComparison }))
+);
+const OpenFreeMapView = lazy(() =>
+  import("../map/OpenFreeMapView").then((m) => ({ default: m.OpenFreeMapView }))
+);
+const OpenLayersMapView = lazy(() =>
+  import("../map/OpenLayersMapView").then((m) => ({ default: m.OpenLayersMapView }))
+);
+
+const LazyFallback: React.FC<{ label?: string }> = ({ label = "Loading view..." }) => (
+  <div className="flex h-[500px] w-full items-center justify-center rounded-2xl border border-[#E9E2D3]/18 bg-[#15241E] text-xs text-[#C9C1B1]">
+    {label}
+  </div>
+);
 
 interface Props {
   activeProject: ProjectDTO | null;
@@ -249,7 +266,9 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
             OpenLayers (OpenFreeMap)
           </button>
         </div>
-        {mapEngine === "openlayers" ? <OpenLayersMapView /> : <OpenFreeMapView />}
+        <Suspense fallback={<LazyFallback label="Loading map engine..." />}>
+          {mapEngine === "openlayers" ? <OpenLayersMapView /> : <OpenFreeMapView />}
+        </Suspense>
       </div>
     );
   }
@@ -408,18 +427,22 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
               onSplitLineDrawn={handleSplitLineDrawn}
             />
           ) : mapEngine === "maplibre" ? (
-            <OpenFreeMapView
-              mapBundle={mapBundle}
-              visibility={visibility}
-              selectedParcelCode={selectedParcel?.parcel_code || null}
-              onSelectParcel={handleSelectParcel}
-            />
+            <Suspense fallback={<LazyFallback label="Loading MapLibre 3D vector map..." />}>
+              <OpenFreeMapView
+                mapBundle={mapBundle}
+                visibility={visibility}
+                selectedParcelCode={selectedParcel?.parcel_code || null}
+                onSelectParcel={handleSelectParcel}
+              />
+            </Suspense>
           ) : (
-            <OpenLayersMapView
-              mapBundle={mapBundle}
-              visibility={visibility}
-              onSelectParcel={handleSelectParcel}
-            />
+            <Suspense fallback={<LazyFallback label="Loading OpenLayers map..." />}>
+              <OpenLayersMapView
+                mapBundle={mapBundle}
+                visibility={visibility}
+                onSelectParcel={handleSelectParcel}
+              />
+            </Suspense>
           )}
         </div>
 
@@ -618,22 +641,30 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
         )}
 
         {bottomTab === "explain" && (
-          <ExplainabilityPanel
-            classification={activeRun?.summary_json?.classification}
-            segmentation={activeRun?.summary_json?.segmentation}
-          />
+          <Suspense fallback={<div className="p-4 text-xs text-[#C9C1B1]">Loading explainability metrics...</div>}>
+            <ExplainabilityPanel
+              classification={activeRun?.summary_json?.classification}
+              segmentation={activeRun?.summary_json?.segmentation}
+            />
+          </Suspense>
         )}
 
         {bottomTab === "swipe" && activeRun?.orthophoto_dataset_id && (
-          <SwipeComparison
-            leftImageUrl={api.previewImageUrl(activeRun.orthophoto_dataset_id, "original")}
-            rightImageUrl={api.previewImageUrl(activeRun.orthophoto_dataset_id, "enhanced")}
-            leftLabel="Original UAV Orthophoto"
-            rightLabel="CLAHE + Edge Enhanced"
-          />
+          <Suspense fallback={<div className="p-4 text-xs text-[#C9C1B1]">Loading swipe viewer...</div>}>
+            <SwipeComparison
+              leftImageUrl={api.previewImageUrl(activeRun.orthophoto_dataset_id, "original")}
+              rightImageUrl={api.previewImageUrl(activeRun.orthophoto_dataset_id, "enhanced")}
+              leftLabel="Original UAV Orthophoto"
+              rightLabel="CLAHE + Edge Enhanced"
+            />
+          </Suspense>
         )}
 
-        {bottomTab === "dsm3d" && <Dsm3DPreview dsmData={dsmData} />}
+        {bottomTab === "dsm3d" && (
+          <Suspense fallback={<div className="p-4 text-xs text-[#C9C1B1]">Loading 3D DSM canvas...</div>}>
+            <Dsm3DPreview dsmData={dsmData} />
+          </Suspense>
+        )}
 
         {bottomTab === "history" && (
           <div className="space-y-1.5 max-h-56 overflow-y-auto text-xs">

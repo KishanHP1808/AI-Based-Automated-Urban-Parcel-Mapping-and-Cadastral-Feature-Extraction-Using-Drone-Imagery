@@ -61,10 +61,19 @@ services:
       FIREBASE_WEB_API_KEY: ${FIREBASE_WEB_API_KEY:-}
       FIREBASE_SERVICE_ACCOUNT_PATH: ${FIREBASE_SERVICE_ACCOUNT_PATH:-}
       FIREBASE_DATABASE_ID: ${FIREBASE_DATABASE_ID:-(default)}
+      PORT: "8000"
+      PIPELINE_MAX_WORKERS: ${PIPELINE_MAX_WORKERS:-1}
+      SERVE_FRONTEND_DIST: "false"
     ports:
       - "8000:8000"
     volumes:
       - app_data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
 
   frontend:
     build:
@@ -75,7 +84,8 @@ services:
     container_name: cadastral_frontend
     restart: unless-stopped
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     ports:
       - "3000:80"
 

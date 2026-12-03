@@ -6,6 +6,7 @@ import os
 import platform
 import random
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional
 
@@ -153,6 +154,7 @@ def _read_total_ram_gb() -> Optional[float]:
     return None
 
 
+@lru_cache(maxsize=1)
 def detect_local_libraries() -> Dict[str, Any]:
     """Inspect locally installed AI and GIS Python libraries (no external APIs required)."""
     libs: Dict[str, Any] = {}
@@ -195,8 +197,9 @@ def detect_local_libraries() -> Dict[str, Any]:
     return libs
 
 
-def detect_hardware(sam_checkpoint_path: Optional[str] = None) -> HardwareInfo:
-    """Inspect real CPU/GPU/RAM/SAM availability without fabricating capabilities."""
+@lru_cache(maxsize=1)
+def _probe_compute_backend() -> Dict[str, Any]:
+    """Probe CPU, RAM, PyTorch, CUDA/MPS, and Segment Anything availability once per process."""
     cpu_count = os.cpu_count() or 1
     ram_gb = _read_total_ram_gb()
 
@@ -233,6 +236,27 @@ def detect_hardware(sam_checkpoint_path: Optional[str] = None) -> HardwareInfo:
     except ImportError:
         sam_pkg = False
 
+    return {
+        "platform": f"{platform.system()} {platform.release()}",
+        "cpu_count": cpu_count,
+        "ram_total_gb": ram_gb,
+        "torch_available": torch_available,
+        "cuda_available": cuda_available,
+        "mps_available": mps_available,
+        "device": device,
+        "gpu_name": gpu_name,
+        "gpu_vram_gb": gpu_vram_gb,
+        "sam_package_installed": sam_pkg,
+        "local_libraries": detect_local_libraries(),
+    }
+
+
+def detect_hardware(sam_checkpoint_path: Optional[str] = None) -> HardwareInfo:
+    """Inspect real CPU/GPU/RAM/SAM availability without fabricating capabilities."""
+    static = _probe_compute_backend()
+    sam_pkg = bool(static["sam_package_installed"])
+    cuda_available = bool(static["cuda_available"])
+    mps_available = bool(static["mps_available"])
     ckpt_exists = bool(sam_checkpoint_path and Path(sam_checkpoint_path).is_file())
 
     if sam_pkg and ckpt_exists:
@@ -246,19 +270,9 @@ def detect_hardware(sam_checkpoint_path: Optional[str] = None) -> HardwareInfo:
         mode = "classical_watershed_fallback"
 
     return HardwareInfo(
-        platform=f"{platform.system()} {platform.release()}",
-        cpu_count=cpu_count,
-        ram_total_gb=ram_gb,
-        torch_available=torch_available,
-        cuda_available=cuda_available,
-        mps_available=mps_available,
-        device=device,
-        gpu_name=gpu_name,
-        gpu_vram_gb=gpu_vram_gb,
-        sam_package_installed=sam_pkg,
+        **static,
         sam_checkpoint_exists=ckpt_exists,
         recommended_execution_mode=mode,
-        local_libraries=detect_local_libraries(),
     )
 
 

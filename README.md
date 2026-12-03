@@ -20,7 +20,14 @@
 
 ---
 
-## Quick Start 1: Docker Compose (PostgreSQL 15 + PostGIS + Backend + Frontend)
+## Quick Start 1: Single-Container Production Docker (One-Click Cloud Deploy)
+```bash
+docker build -t urban-cadastral-ai:prod .
+docker run -p 8000:8000 -e SECRET_KEY="replace-with-random-secret" urban-cadastral-ai:prod
+```
+Includes **Render (`render.yaml`)**, **Railway (`railway.toml`)**, **Vercel (`frontend/vercel.json`)**, and Docker Compose configs — see [Deployment Guide & Zero-Lag Options](documentation/DEPLOYMENT_GUIDE.md).
+
+## Quick Start 2: Docker Compose (PostgreSQL 15 + PostGIS + Backend + Frontend)
 ```bash
 cp .env.example .env
 docker compose up --build

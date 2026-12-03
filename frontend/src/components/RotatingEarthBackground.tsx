@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from "react";
 
 interface Props {
   variant?: "auth" | "workspace";
+  paused?: boolean;
 }
 
 const VERT_SRC = `
@@ -146,8 +147,13 @@ function loadTexture(gl: WebGLRenderingContext, url: string, wrapS: number): Pro
   });
 }
 
-export const RotatingEarthBackground: React.FC<Props> = ({ variant = "workspace" }) => {
+export const RotatingEarthBackground: React.FC<Props> = ({
+  variant = "workspace",
+  paused = false,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -155,8 +161,9 @@ export const RotatingEarthBackground: React.FC<Props> = ({ variant = "workspace"
 
     const gl = canvas.getContext("webgl", {
       alpha: true,
-      antialias: true,
+      antialias: variant === "auth",
       premultipliedAlpha: true,
+      powerPreference: "low-power",
     });
     if (!gl) return;
 
@@ -202,6 +209,8 @@ export const RotatingEarthBackground: React.FC<Props> = ({ variant = "workspace"
     let rot = 0.786;
     let cloudRot = 0.786;
     let lastTime = performance.now();
+    let lastDraw = 0;
+    const minFrameMs = variant === "workspace" ? 42 : 20;
 
     let texEarth: WebGLTexture | null = null;
     let texClouds: WebGLTexture | null = null;
@@ -209,7 +218,8 @@ export const RotatingEarthBackground: React.FC<Props> = ({ variant = "workspace"
     let texturesReady = false;
 
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rawDpr = window.devicePixelRatio || 1;
+      const dpr = variant === "workspace" ? 1 : Math.min(rawDpr, 1.5);
       width = window.innerWidth;
       height = window.innerHeight;
       canvas.width = Math.floor(width * dpr);
@@ -222,60 +232,74 @@ export const RotatingEarthBackground: React.FC<Props> = ({ variant = "workspace"
     resize();
     window.addEventListener("resize", resize);
 
+    const drawFrame = () => {
+      if (!texturesReady || !texEarth) return;
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+      gl.useProgram(prog);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+      const minDim = Math.min(width, height);
+      const radius =
+        variant === "auth"
+          ? Math.max(220, Math.min(minDim * 0.43, 370))
+          : Math.max(260, Math.min(minDim * 0.47, 440));
+      const cx = variant === "auth" ? width * 0.5 : width * 0.58;
+      const cy = variant === "auth" ? height * 0.5 : height * 0.53;
+      const opacity = variant === "auth" ? 0.62 : 0.46;
+
+      gl.uniform2f(uRes, width, height);
+      gl.uniform2f(uCenter, cx, cy);
+      gl.uniform1f(uRadius, radius);
+      gl.uniform1f(uRot, rot);
+      gl.uniform1f(uCloudRot, cloudRot);
+      gl.uniform1f(uOpacity, opacity);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, texEarth);
+      gl.uniform1i(uEarth, 0);
+
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, texClouds || texEarth);
+      gl.uniform1i(uClouds, 1);
+
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, texSpecular || texEarth);
+      gl.uniform1i(uSpecular, 2);
+
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    };
+
     const render = (now: number) => {
       if (disposed) return;
-      const dt = Math.min((now - lastTime) / 1000, 0.1);
-      lastTime = now;
+
+      if (pausedRef.current || document.hidden) {
+        lastTime = now;
+        rafId = window.setTimeout(() => {
+          if (!disposed) rafId = requestAnimationFrame(render);
+        }, 250) as unknown as number;
+        return;
+      }
+
+      if (now - lastDraw >= minFrameMs) {
+        const dt = Math.min((now - lastTime) / 1000, 0.1);
+        lastTime = now;
+        lastDraw = now;
+
+        if (!prefersReduced) {
+          // Gentle, natural planetary rotation (~1 full turn every ~95 seconds)
+          rot = (rot + dt / 95) % 1;
+          cloudRot = (cloudRot + dt / 82) % 1;
+        }
+        drawFrame();
+      }
 
       if (!prefersReduced) {
-        // Gentle, natural planetary rotation (~1 full turn every ~95 seconds)
-        rot = (rot + dt / 95) % 1;
-        cloudRot = (cloudRot + dt / 82) % 1;
-      }
-
-      if (texturesReady && texEarth) {
-        gl.clearColor(0, 0, 0, 0);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        gl.enable(gl.BLEND);
-        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-
-        gl.useProgram(prog);
-        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-        gl.enableVertexAttribArray(aPos);
-        gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
-
-        const minDim = Math.min(width, height);
-        const radius =
-          variant === "auth"
-            ? Math.max(220, Math.min(minDim * 0.43, 370))
-            : Math.max(260, Math.min(minDim * 0.47, 440));
-        const cx = variant === "auth" ? width * 0.5 : width * 0.58;
-        const cy = variant === "auth" ? height * 0.5 : height * 0.53;
-        const opacity = variant === "auth" ? 0.62 : 0.46;
-
-        gl.uniform2f(uRes, width, height);
-        gl.uniform2f(uCenter, cx, cy);
-        gl.uniform1f(uRadius, radius);
-        gl.uniform1f(uRot, rot);
-        gl.uniform1f(uCloudRot, cloudRot);
-        gl.uniform1f(uOpacity, opacity);
-
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, texEarth);
-        gl.uniform1i(uEarth, 0);
-
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, texClouds || texEarth);
-        gl.uniform1i(uClouds, 1);
-
-        gl.activeTexture(gl.TEXTURE2);
-        gl.bindTexture(gl.TEXTURE_2D, texSpecular || texEarth);
-        gl.uniform1i(uSpecular, 2);
-
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-      }
-
-      if (!prefersReduced && !document.hidden) {
         rafId = requestAnimationFrame(render);
       }
     };
@@ -306,6 +330,7 @@ export const RotatingEarthBackground: React.FC<Props> = ({ variant = "workspace"
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
+      clearTimeout(rafId);
       window.removeEventListener("resize", resize);
       document.removeEventListener("visibilitychange", onVisibility);
       if (texEarth) gl.deleteTexture(texEarth);

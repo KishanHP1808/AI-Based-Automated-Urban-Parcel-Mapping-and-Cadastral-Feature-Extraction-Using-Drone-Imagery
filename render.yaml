@@ -1,0 +1,37 @@
+# Render Blueprint — Single-container Fullstack Deploy (FastAPI + Built React SPA + CPU PyTorch/GDAL)
+# Note: Choose at least the "standard" (2 GB RAM) plan so GeoTIFF + raster segmentation never hits 512 MB OOM/swap lag.
+services:
+  - type: web
+    name: urban-cadastral-ai
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: standard
+    healthCheckPath: /health
+    autoDeploy: true
+    disk:
+      name: cadastral-data
+      mountPath: /app/data
+      sizeGB: 10
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: PIPELINE_MAX_WORKERS
+        value: "1"
+      - key: SERVE_FRONTEND_DIST
+        value: "true"
+      - key: USE_SQLITE_DEV_FALLBACK
+        value: "false"
+      - key: DATABASE_URL
+        value: sqlite:////app/data/cadastral.db
+      - key: FIREBASE_ENABLED
+        value: "false"
+      - key: MAPTILER_API_KEY
+        sync: false
+      - key: HF_TOKEN
+        sync: false
+      - key: ROBOFLOW_API_KEY
+        sync: false

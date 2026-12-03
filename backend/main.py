@@ -4,14 +4,19 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import logging
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse
+from sqlalchemy import text
 
 from .api import auth, datasets, experiments_reports, integrations, jobs, map_edits, projects
-from .db.database import SessionLocal, init_db
+from .db.database import SessionLocal, engine, init_db
 from .services.auth_service import ensure_seed_user
 from .services.integrations_service import close_async_http_client, get_all_integrations_status
+from .services.pipeline_service import shutdown_pipeline_executor
 from .settings import settings
 
 logger = logging.getLogger(__name__)
@@ -35,6 +40,7 @@ async def lifespan(app: FastAPI):
 
     yield
     await close_async_http_client()
+    shutdown_pipeline_executor()
 
 
 app = FastAPI(
@@ -47,10 +53,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Compress large GeoJSON / API payloads cleanly
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+_cors_origins = settings.cors_origin_list
+_allow_wildcard_only = _cors_origins == ["*"]
+_cors_regex = (settings.CORS_ORIGIN_REGEX or "").strip() or None
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origin_list,
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_origin_regex=_cors_regex,
+    allow_credentials=not _allow_wildcard_only,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -67,3 +80,50 @@ app.include_router(integrations.router)
 @app.get("/health")
 def health():
     return {"status": "ok", "app": settings.APP_NAME, "env": settings.APP_ENV}
+
+
+@app.get("/health/ready")
+def health_ready():
+    with engine.connect() as conn:
+        conn.execute(text("SELECT 1"))
+    return {"status": "ready", "app": settings.APP_NAME, "env": settings.APP_ENV}
+
+
+def _mount_frontend_dist(application: FastAPI) -> None:
+    """Serve built Vite SPA assets when bundled for single-container deployment."""
+    if not settings.SERVE_FRONTEND_DIST:
+        return
+    configured = Path(settings.FRONTEND_DIST_DIR)
+    if not (configured / "index.html").is_file() and settings.FRONTEND_DIST_DIR == "./frontend/dist":
+        fallback = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+        if (fallback / "index.html").is_file():
+            configured = fallback
+    dist_dir = configured.resolve()
+    index_file = dist_dir / "index.html"
+    if not index_file.is_file():
+        return
+
+    @application.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str = ""):
+        clean = (full_path or "").lstrip("/")
+        if clean == "api" or clean.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found.")
+
+        if clean:
+            try:
+                candidate = (dist_dir / clean).resolve()
+            except OSError:
+                raise HTTPException(status_code=404, detail="Invalid path.")
+            if candidate.is_relative_to(dist_dir) and candidate.is_file():
+                if clean.startswith("assets/"):
+                    cache_hdr = "public, max-age=31536000, immutable"
+                elif clean in {"sw.js", "manifest.json", "index.html"}:
+                    cache_hdr = "no-cache"
+                else:
+                    cache_hdr = "public, max-age=3600"
+                return FileResponse(str(candidate), headers={"Cache-Control": cache_hdr})
+
+        return FileResponse(str(index_file), headers={"Cache-Control": "no-cache"})
+
+
+_mount_frontend_dist(app)

@@ -13,6 +13,7 @@ from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..db.database import get_db
@@ -89,7 +90,7 @@ def verify_project_access(project_id: int, user: User, db: Session) -> Project:
 
 
 def ensure_seed_user(db: Session) -> User:
-    """Create a default local analyst account only if zero users exist (convenient for first-run setup)."""
+    """Create a default local analyst account only if zero users exist (safe across concurrent workers)."""
     existing = db.query(User).first()
     if existing:
         return existing
@@ -100,7 +101,14 @@ def ensure_seed_user(db: Session) -> User:
         role="admin",
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = db.query(User).filter(User.email == "analyst@mitvtu.edu.in").first() or db.query(User).first()
+        if existing:
+            return existing
+        raise
     db.refresh(user)
     return user
 

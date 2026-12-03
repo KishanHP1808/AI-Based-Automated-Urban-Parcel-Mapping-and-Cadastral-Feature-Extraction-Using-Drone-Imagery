@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { Component, lazy, Suspense, useEffect, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -22,22 +22,69 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { Alignment } from "./pages/Alignment";
-import { Analysis } from "./pages/Analysis";
-import { Dashboard } from "./pages/Dashboard";
-import { Experiments } from "./pages/Experiments";
-import { MapWorkspace } from "./pages/MapWorkspace";
-import { Pipeline } from "./pages/Pipeline";
-import { Projects } from "./pages/Projects";
-import { Reports } from "./pages/Reports";
-import { Review } from "./pages/Review";
-import { Settings } from "./pages/Settings";
-import { Training } from "./pages/Training";
-import { Upload } from "./pages/Upload";
-import { ApplicationTracker } from "./components/ApplicationTracker";
 import { PageHeader } from "./components/CommandPrimitives";
 import { RotatingEarthBackground } from "./components/RotatingEarthBackground";
-import { SchemeFaqSection } from "./components/SchemeFaqSection";
+
+const Alignment = lazy(() => import("./pages/Alignment").then((m) => ({ default: m.Alignment })));
+const Analysis = lazy(() => import("./pages/Analysis").then((m) => ({ default: m.Analysis })));
+const Dashboard = lazy(() => import("./pages/Dashboard").then((m) => ({ default: m.Dashboard })));
+const Experiments = lazy(() => import("./pages/Experiments").then((m) => ({ default: m.Experiments })));
+const MapWorkspace = lazy(() => import("./pages/MapWorkspace").then((m) => ({ default: m.MapWorkspace })));
+const Pipeline = lazy(() => import("./pages/Pipeline").then((m) => ({ default: m.Pipeline })));
+const Projects = lazy(() => import("./pages/Projects").then((m) => ({ default: m.Projects })));
+const Reports = lazy(() => import("./pages/Reports").then((m) => ({ default: m.Reports })));
+const Review = lazy(() => import("./pages/Review").then((m) => ({ default: m.Review })));
+const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
+const Training = lazy(() => import("./pages/Training").then((m) => ({ default: m.Training })));
+const Upload = lazy(() => import("./pages/Upload").then((m) => ({ default: m.Upload })));
+const ApplicationTracker = lazy(() =>
+  import("./components/ApplicationTracker").then((m) => ({ default: m.ApplicationTracker }))
+);
+const SchemeFaqSection = lazy(() =>
+  import("./components/SchemeFaqSection").then((m) => ({ default: m.SchemeFaqSection }))
+);
+
+class AppErrorBoundary extends Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || "Unexpected rendering error" };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="geo-panel rounded-2xl p-6 text-center space-y-3 my-6">
+          <div className="text-sm font-semibold text-[#F3EFE6]">Module Load Interrupted</div>
+          <p className="text-xs text-[#C9C1B1]">
+            {this.state.message} (If a new version was just deployed, reloading clears cached modules.)
+          </p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="geo-btn-primary rounded-lg px-4 py-2 text-xs font-semibold"
+          >
+            Reload Application
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const ModuleLoader: React.FC<{ label?: string }> = ({ label = "Loading module..." }) => (
+  <div className="geo-panel rounded-2xl p-6 flex items-center justify-center text-xs text-[#C9C1B1] gap-2.5 my-4">
+    <span className="h-3.5 w-3.5 rounded-full border-2 border-[#8B45F7] border-t-transparent animate-spin" />
+    <span>{label}</span>
+  </div>
+);
 import { api, AuthResponse, getToken, setToken } from "./services/api";
 import {
   forgetRememberedAccount,
@@ -343,8 +390,12 @@ export function App() {
           </button>
         </header>
         <main className="relative z-10 flex-1 overflow-y-auto p-5 sm:p-6 max-w-6xl w-full mx-auto space-y-6">
-          <ApplicationTracker activeProject={null} />
-          <SchemeFaqSection activeProject={null} />
+          <AppErrorBoundary>
+            <Suspense fallback={<ModuleLoader label="Loading cached schemes & tracker..." />}>
+              <ApplicationTracker activeProject={null} />
+              <SchemeFaqSection activeProject={null} />
+            </Suspense>
+          </AppErrorBoundary>
         </main>
       </div>
     );
@@ -551,7 +602,7 @@ export function App() {
 
   return (
     <div className="relative min-h-screen cadastral-bg text-[#E9E2D3] flex flex-col">
-      <RotatingEarthBackground variant="workspace" />
+      <RotatingEarthBackground variant="workspace" paused={tab === "map"} />
 
       {/* Compact Command Header */}
       <header className="relative z-20 bg-[#172822]/90 backdrop-blur-md border-b border-[#E9E2D3]/14 px-4 sm:px-5 py-2 flex items-center justify-between gap-3">
@@ -759,57 +810,61 @@ export function App() {
         {/* Main Workspace Content */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-6">
           <div className="mx-auto max-w-[1440px]">
-            {tab === "dashboard" && (
-              <Dashboard
-                activeProject={activeProject}
-                onSelectProject={handleSelectProject}
-                onNavigate={handleSelectNav}
-                onRefreshProjects={refreshProjects}
-              />
-            )}
-            {tab === "projects" && (
-              <Projects
-                projects={projects}
-                activeProject={activeProject}
-                onSelectProject={handleSelectProject}
-                onRefreshProjects={refreshProjects}
-              />
-            )}
-            {tab === "upload" && <Upload activeProject={activeProject} />}
-            {tab === "pipeline" && (
-              <Pipeline
-                activeProject={activeProject}
-                activeRun={activeRun}
-                onSelectRun={setActiveRun}
-                onNavigate={handleSelectNav}
-              />
-            )}
-            {tab === "map" && (
-              <MapWorkspace
-                activeProject={activeProject}
-                activeRun={activeRun}
-                onSelectRun={setActiveRun}
-              />
-            )}
-            {tab === "review" && <Review activeRun={activeRun} onNavigate={handleSelectNav} />}
-            {tab === "alignment" && <Alignment activeRun={activeRun} />}
-            {tab === "analysis" && <Analysis activeRun={activeRun} />}
-            {tab === "experiments" && (
-              <Experiments activeProject={activeProject} activeRun={activeRun} />
-            )}
-            {tab === "training" && <Training />}
-            {tab === "reports" && <Reports activeRun={activeRun} />}
-            {tab === "tracker" && (
-              <div className="space-y-6">
-                <PageHeader
-                  eyebrow="Lifecycle Tracking • Land & Civic Schemes"
-                  title="Application Tracker"
-                  subtitle="Monitor cadastral survey, property card, and ULPIN applications across each statutory verification stage."
-                />
-                <ApplicationTracker activeProject={activeProject} />
-              </div>
-            )}
-            {tab === "settings" && <Settings user={user} onLogout={handleLogout} />}
+            <AppErrorBoundary>
+              <Suspense fallback={<ModuleLoader label={`Loading ${activeNavLabel}...`} />}>
+                {tab === "dashboard" && (
+                  <Dashboard
+                    activeProject={activeProject}
+                    onSelectProject={handleSelectProject}
+                    onNavigate={handleSelectNav}
+                    onRefreshProjects={refreshProjects}
+                  />
+                )}
+                {tab === "projects" && (
+                  <Projects
+                    projects={projects}
+                    activeProject={activeProject}
+                    onSelectProject={handleSelectProject}
+                    onRefreshProjects={refreshProjects}
+                  />
+                )}
+                {tab === "upload" && <Upload activeProject={activeProject} />}
+                {tab === "pipeline" && (
+                  <Pipeline
+                    activeProject={activeProject}
+                    activeRun={activeRun}
+                    onSelectRun={setActiveRun}
+                    onNavigate={handleSelectNav}
+                  />
+                )}
+                {tab === "map" && (
+                  <MapWorkspace
+                    activeProject={activeProject}
+                    activeRun={activeRun}
+                    onSelectRun={setActiveRun}
+                  />
+                )}
+                {tab === "review" && <Review activeRun={activeRun} onNavigate={handleSelectNav} />}
+                {tab === "alignment" && <Alignment activeRun={activeRun} />}
+                {tab === "analysis" && <Analysis activeRun={activeRun} />}
+                {tab === "experiments" && (
+                  <Experiments activeProject={activeProject} activeRun={activeRun} />
+                )}
+                {tab === "training" && <Training />}
+                {tab === "reports" && <Reports activeRun={activeRun} />}
+                {tab === "tracker" && (
+                  <div className="space-y-6">
+                    <PageHeader
+                      eyebrow="Lifecycle Tracking • Land & Civic Schemes"
+                      title="Application Tracker"
+                      subtitle="Monitor cadastral survey, property card, and ULPIN applications across each statutory verification stage."
+                    />
+                    <ApplicationTracker activeProject={activeProject} />
+                  </div>
+                )}
+                {tab === "settings" && <Settings user={user} onLogout={handleLogout} />}
+              </Suspense>
+            </AppErrorBoundary>
           </div>
         </main>
       </div>

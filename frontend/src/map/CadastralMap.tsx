@@ -207,6 +207,9 @@ export const CadastralMap: React.FC<Props> = ({
   const promptLayerRef = useRef<L.Layer | null>(null);
   const baseLayerRef = useRef<L.Layer | null>(null);
   const lastFittedKeyRef = useRef<string | null>(null);
+  const coordsTextRef = useRef<HTMLSpanElement | null>(null);
+  const sourceCrsRef = useRef<string | undefined>(undefined);
+  sourceCrsRef.current = mapBundle?.source_crs;
 
   const callbacksRef = useRef({
     onSelectParcel,
@@ -240,7 +243,6 @@ export const CadastralMap: React.FC<Props> = ({
     };
   };
 
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [maptilerAvailable, setMaptilerAvailable] = useState(false);
   const [basemap, setBasemap] = useState<BasemapId>(
     typeof navigator !== "undefined" && !navigator.onLine ? "local" : "ofm-liberty"
@@ -309,12 +311,24 @@ export const CadastralMap: React.FC<Props> = ({
       rotateMode: false,
     });
 
+    let coordRaf = 0;
+    let pendingLatLng: L.LatLng | null = null;
+    const flushCoords = () => {
+      coordRaf = 0;
+      if (!pendingLatLng || !coordsTextRef.current) return;
+      const crsSuffix = sourceCrsRef.current ? ` • Native CRS: ${sourceCrsRef.current}` : "";
+      coordsTextRef.current.textContent = `Lat: ${pendingLatLng.lat.toFixed(6)} | Lon: ${pendingLatLng.lng.toFixed(6)} (WGS84)${crsSuffix}`;
+    };
     map.on("mousemove", (e: L.LeafletMouseEvent) => {
-      setCoords({ lat: Number(e.latlng.lat.toFixed(6)), lng: Number(e.latlng.lng.toFixed(6)) });
+      pendingLatLng = e.latlng;
+      if (!coordRaf) {
+        coordRaf = requestAnimationFrame(flushCoords);
+      }
     });
 
     mapRef.current = map;
     return () => {
+      if (coordRaf) cancelAnimationFrame(coordRaf);
       map.remove();
       mapRef.current = null;
     };
@@ -663,8 +677,9 @@ export const CadastralMap: React.FC<Props> = ({
 
       {/* Bottom-left coordinate readout */}
       <div className="absolute bottom-3 left-3 z-[1000] rounded-lg bg-[#182922]/92 backdrop-blur-md px-3 py-1.5 text-[11px] font-mono text-[#E9E2D3] border border-[#E9E2D3]/20 shadow">
-        {coords ? `Lat: ${coords.lat} | Lon: ${coords.lng} (WGS84)` : "Move cursor over map"}
-        {mapBundle?.source_crs ? ` • Native CRS: ${mapBundle.source_crs}` : ""}
+        <span ref={coordsTextRef}>
+          Move cursor over map{mapBundle?.source_crs ? ` • Native CRS: ${mapBundle.source_crs}` : ""}
+        </span>
       </div>
     </div>
   );

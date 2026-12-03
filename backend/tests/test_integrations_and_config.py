@@ -497,3 +497,63 @@ def test_report_xml_escaping_and_alembic_url_config(tmp_path):
     )
     assert Path(job_pdf).is_file()
     assert Path(parcel_pdf).is_file()
+
+
+def test_database_url_normalization_health_and_spa_routing(tmp_path):
+    from fastapi.testclient import TestClient
+    from backend.db.database import SessionLocal
+    from backend.main import _mount_frontend_dist, app
+    from backend.services.auth_service import ensure_seed_user
+    from backend.settings import normalize_database_url
+
+    assert normalize_database_url("postgres://u:p@host:5432/db") == "postgresql+psycopg://u:p@host:5432/db"
+    assert normalize_database_url("postgresql://u:p@host:5432/db") == "postgresql+psycopg://u:p@host:5432/db"
+    assert normalize_database_url("postgresql+psycopg://u:p@host/db") == "postgresql+psycopg://u:p@host/db"
+    assert normalize_database_url("sqlite:///./data/dev.db") == "sqlite:///./data/dev.db"
+
+    # Calling ensure_seed_user repeatedly stays idempotent
+    db = SessionLocal()
+    try:
+        u1 = ensure_seed_user(db)
+        u2 = ensure_seed_user(db)
+        assert u1.id == u2.id
+    finally:
+        db.close()
+
+    with TestClient(app) as client:
+        r_health = client.get("/health")
+        assert r_health.status_code == 200
+        assert r_health.json()["status"] == "ok"
+
+        r_ready = client.get("/health/ready")
+        assert r_ready.status_code == 200
+        assert r_ready.json()["status"] == "ready"
+
+        # Unknown /api/* must return JSON 404 rather than SPA index.html
+        r_missing_api = client.get("/api/nonexistent-endpoint-check")
+        assert r_missing_api.status_code == 404
+
+    # Verify _mount_frontend_dist handles built static dir safely
+    fake_dist = tmp_path / "dist"
+    (fake_dist / "assets").mkdir(parents=True)
+    (fake_dist / "index.html").write_text("<html><body>OK</body></html>", encoding="utf-8")
+    (fake_dist / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+
+    orig_dist = settings.FRONTEND_DIST_DIR
+    orig_serve = settings.SERVE_FRONTEND_DIST
+    try:
+        settings.FRONTEND_DIST_DIR = str(fake_dist)
+        settings.SERVE_FRONTEND_DIST = True
+        from fastapi import FastAPI
+
+        spa_app = FastAPI()
+        _mount_frontend_dist(spa_app)
+        with TestClient(spa_app) as spa_client:
+            assert spa_client.get("/").status_code == 200
+            r_js = spa_client.get("/assets/app.js")
+            assert r_js.status_code == 200
+            assert "immutable" in r_js.headers.get("cache-control", "")
+            assert spa_client.get("/api/missing").status_code == 404
+    finally:
+        settings.FRONTEND_DIST_DIR = orig_dist
+        settings.SERVE_FRONTEND_DIST = orig_serve
