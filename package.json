@@ -1,0 +1,9 @@
+{
+  "dependencies": {
+    "@maplibre/maplibre-gl-leaflet": "^0.1.4",
+    "leaflet": "^1.9.4",
+    "maplibre-gl": "^6.20.0",
+    "ol": "^10.11.0",
+    "ol-mapbox-style": "^13.10.0"
+  }
+}
