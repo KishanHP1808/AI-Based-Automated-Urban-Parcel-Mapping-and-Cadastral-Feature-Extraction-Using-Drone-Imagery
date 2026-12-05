@@ -21,6 +21,9 @@ def check_local_readiness() -> list[str]:
     issues: list[str] = []
 
     required_files = [
+        ROOT / "main.py",
+        ROOT / "vercel.json",
+        ROOT / ".vercelignore",
         ROOT / "Dockerfile",
         ROOT / ".dockerignore",
         ROOT / "docker-compose.yml",
@@ -29,7 +32,6 @@ def check_local_readiness() -> list[str]:
         ROOT / "docker" / "nginx.conf",
         ROOT / "render.yaml",
         ROOT / "railway.toml",
-        ROOT / "frontend" / "vercel.json",
         ROOT / "documentation" / "DEPLOYMENT_GUIDE.md",
     ]
     for path in required_files:

@@ -1,13 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
-import { maplibreGL } from "@maplibre/maplibre-gl-leaflet";
-import type { StyleSpecification } from "maplibre-gl";
 import "@geoman-io/leaflet-geoman-free";
 import { AlertTriangle, X } from "lucide-react";
-import "./maplibreSetup";
-import openFreeMapStyle from "./openfreemapLibertyStyle.json";
 import { api, getToken } from "../services/api";
 import { BOUNDARY_STATE_META, BoundaryState } from "../types";
+import { GeoPointLocation, SurroundingsBundle, getInitialFastLocation } from "../utils/locationSurroundings";
 
 export interface LayerVisibility {
   orthophoto: boolean;
@@ -30,6 +27,10 @@ interface Props {
   promptMode: boolean;
   splitMode: boolean;
   promptFeature?: any | null;
+  userLocation?: GeoPointLocation | null;
+  surroundings?: SurroundingsBundle | null;
+  showSurroundings?: boolean;
+  flyToLocationKey?: number;
   onSelectParcel: (parcelProps: any) => void;
   onToggleMergeParcel: (parcelCode: string) => void;
   onGeometryEdited: (parcelCode: string, geojsonGeom: any) => void;
@@ -54,7 +55,7 @@ interface BasemapOption {
   kind: "maptiler" | "maplibre-gl" | "tile" | "local";
   url?: string;
   options?: L.TileLayerOptions;
-  glStyle?: string | StyleSpecification;
+  glStyle?: string | "backup-json";
 }
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api";
@@ -151,23 +152,23 @@ function buildBasemapOptions(maptilerAvailable: boolean, token: string | null): 
       label: "OFM Style JSON",
       description: "OpenFreeMap Backup Planet + 3D Style JSON (MapLibre GL inside Leaflet)",
       kind: "maplibre-gl",
-      glStyle: openFreeMapStyle as unknown as StyleSpecification,
+      glStyle: "backup-json",
     },
     {
       id: "esri",
       label: "ESRI",
-      description: "Fallback: Esri World Imagery",
+      description: "Fast Direct Satellite: Esri World Imagery",
       kind: "tile",
       url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-      options: { maxZoom: 22, attribution: "Esri World Imagery" },
+      options: { maxZoom: 22, maxNativeZoom: 18, keepBuffer: 2, updateWhenZooming: false, attribution: "Esri World Imagery" },
     },
     {
       id: "osm",
       label: "OSM",
-      description: "Fallback: OpenStreetMap Standard",
+      description: "Fast Streets & Surroundings: OpenStreetMap",
       kind: "tile",
       url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-      options: { maxZoom: 21, attribution: "OpenStreetMap" },
+      options: { maxZoom: 22, maxNativeZoom: 19, keepBuffer: 2, updateWhenZooming: false, attribution: "OpenStreetMap" },
     },
     {
       id: "local",
@@ -194,6 +195,10 @@ export const CadastralMap: React.FC<Props> = ({
   promptMode,
   splitMode,
   promptFeature,
+  userLocation,
+  surroundings,
+  showSurroundings = true,
+  flyToLocationKey = 0,
   onSelectParcel,
   onToggleMergeParcel,
   onGeometryEdited,
@@ -205,6 +210,7 @@ export const CadastralMap: React.FC<Props> = ({
   const layersRef = useRef<Record<string, L.Layer>>({});
   const orthoRef = useRef<L.ImageOverlay | null>(null);
   const promptLayerRef = useRef<L.Layer | null>(null);
+  const surroundingsLayerRef = useRef<L.LayerGroup | null>(null);
   const baseLayerRef = useRef<L.Layer | null>(null);
   const lastFittedKeyRef = useRef<string | null>(null);
   const coordsTextRef = useRef<HTMLSpanElement | null>(null);
@@ -244,8 +250,9 @@ export const CadastralMap: React.FC<Props> = ({
   };
 
   const [maptilerAvailable, setMaptilerAvailable] = useState(false);
+  // Start immediately on fast direct raster tiles (OSM) so opening MapWorkspace never waits on 1.8MB MapLibre or proxy cold-starts
   const [basemap, setBasemap] = useState<BasemapId>(
-    typeof navigator !== "undefined" && !navigator.onLine ? "local" : "ofm-liberty"
+    typeof navigator !== "undefined" && !navigator.onLine ? "local" : "osm"
   );
   const [basemapNotice, setBasemapNotice] = useState<string | null>(null);
 
@@ -255,44 +262,34 @@ export const CadastralMap: React.FC<Props> = ({
     [maptilerAvailable, token]
   );
 
-  // Query backend basemap capability (API keys stay strictly server-side)
+  // Query backend basemap capability silently (keeps MT Hybrid/Satellite buttons available on click without slowing startup)
   useEffect(() => {
     let cancelled = false;
     api
       .getBasemapConfig()
       .then((cfg) => {
         if (cancelled) return;
-        const available = Boolean(cfg?.maptiler_available);
-        setMaptilerAvailable(available);
-        if (available && (typeof navigator === "undefined" || navigator.onLine)) {
-          const styleId = `mt-${cfg.default_style || "hybrid"}` as BasemapId;
-          setBasemap(styleId === "mt-satellite" || styleId === "mt-streets-v2" ? styleId : "mt-hybrid");
-          setBasemapNotice(null);
-        } else if (cfg?.message) {
-          setBasemapNotice(cfg.message);
-          setBasemap(typeof navigator !== "undefined" && !navigator.onLine ? "local" : "ofm-liberty");
-        }
+        setMaptilerAvailable(Boolean(cfg?.maptiler_available));
       })
       .catch(() => {
         if (cancelled) return;
         setMaptilerAvailable(false);
-        setBasemapNotice(
-          "MapTiler backend proxy unavailable; using OpenFreeMap vector / fallback basemap."
-        );
       });
     return () => {
       cancelled = true;
     };
   }, []);
 
-  // Initialize Leaflet map + Geoman once
+  // Initialize Leaflet map + Geoman once using current/cached location (never Berlin)
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
+    const initialLoc = userLocation || getInitialFastLocation();
     const map = L.map(containerRef.current, {
-      center: [12.3, 76.64],
-      zoom: 17,
+      center: [initialLoc.lat, initialLoc.lon],
+      zoom: 16,
       minZoom: 1,
       maxZoom: 22,
+      preferCanvas: true,
     });
 
     map.pm.addControls({
@@ -334,10 +331,12 @@ export const CadastralMap: React.FC<Props> = ({
     };
   }, []);
 
-  // Basemap switcher supporting MapTiler proxy, MapLibre GL (OpenFreeMap), ESRI/OSM, and Local Grid
+  // Basemap switcher supporting fast OSM/ESRI, MapTiler proxy, lazy-loaded MapLibre GL, and Local Grid
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    let cancelled = false;
+
     if (baseLayerRef.current) {
       map.removeLayer(baseLayerRef.current);
       baseLayerRef.current = null;
@@ -346,25 +345,48 @@ export const CadastralMap: React.FC<Props> = ({
     const cfg = availableBasemaps.find((b) => b.id === basemap) || availableBasemaps[0];
     if (!cfg) return;
 
-    let layer: L.Layer;
+    const attachLayer = (layer: L.Layer) => {
+      if (cancelled || !mapRef.current) return;
+      if ("bringToBack" in layer && typeof (layer as any).bringToBack === "function") {
+        (layer as any).bringToBack();
+      }
+      baseLayerRef.current = layer;
+    };
+
     if (cfg.kind === "maplibre-gl" && cfg.glStyle) {
-      const glLayer = maplibreGL({ style: cfg.glStyle });
-      glLayer.addTo(map);
-      try {
-        const glMap = glLayer.getMaplibreMap();
-        glMap?.on("error", (ev: any) => {
-          const msg = ev?.error?.message;
-          if (msg && /Failed to fetch|NetworkError|404|403|50/i.test(msg)) {
-            setBasemapNotice(`OpenFreeMap GL error (${msg}); switched to fallback basemap.`);
-            setBasemap(typeof navigator !== "undefined" && !navigator.onLine ? "local" : "esri");
+      Promise.all([
+        import("./maplibreSetup"),
+        import("@maplibre/maplibre-gl-leaflet"),
+        cfg.glStyle === "backup-json"
+          ? import("./openfreemapLibertyStyle.json").then((m) => m.default)
+          : Promise.resolve(cfg.glStyle),
+      ])
+        .then(([, glLeafletMod, resolvedStyle]) => {
+          if (cancelled || !mapRef.current) return;
+          const glLayer = glLeafletMod.maplibreGL({ style: resolvedStyle as any });
+          glLayer.addTo(map);
+          try {
+            const glMap = glLayer.getMaplibreMap();
+            glMap?.on("error", (ev: any) => {
+              const msg = ev?.error?.message;
+              if (msg && /Failed to fetch|NetworkError|404|403|50/i.test(msg)) {
+                setBasemapNotice(`OpenFreeMap GL error (${msg}); switched to fast fallback basemap.`);
+                setBasemap(typeof navigator !== "undefined" && !navigator.onLine ? "local" : "osm");
+              }
+            });
+          } catch {
+            // ignore if GL context unavailable in headless env
+          }
+          attachLayer(glLayer);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setBasemapNotice("WebGL vector basemap unavailable; switched to fast OpenStreetMap tiles.");
+            setBasemap("osm");
           }
         });
-      } catch {
-        // ignore if GL context unavailable in headless env
-      }
-      layer = glLayer;
     } else if (cfg.kind === "local" || !cfg.url) {
-      layer = createLocalGridLayer().addTo(map);
+      attachLayer(createLocalGridLayer().addTo(map));
     } else {
       let errorCount = 0;
       let switched = false;
@@ -375,9 +397,9 @@ export const CadastralMap: React.FC<Props> = ({
         switched = true;
         if (cfg.kind === "maptiler") {
           const nextFallback: BasemapId =
-            typeof navigator !== "undefined" && !navigator.onLine ? "local" : "ofm-liberty";
+            typeof navigator !== "undefined" && !navigator.onLine ? "local" : "osm";
           setBasemapNotice(
-            "MapTiler tiles failed to load (missing/invalid API key or network error). Switched to fallback map."
+            "MapTiler tiles failed to load (missing/invalid API key or network error). Switched to fast OpenStreetMap."
           );
           setBasemap(nextFallback);
         } else if (cfg.id !== "local" && typeof navigator !== "undefined" && !navigator.onLine) {
@@ -385,13 +407,12 @@ export const CadastralMap: React.FC<Props> = ({
           setBasemap("local");
         }
       });
-      layer = tileLayer.addTo(map);
+      attachLayer(tileLayer.addTo(map));
     }
 
-    if ("bringToBack" in layer && typeof (layer as any).bringToBack === "function") {
-      (layer as any).bringToBack();
-    }
-    baseLayerRef.current = layer;
+    return () => {
+      cancelled = true;
+    };
   }, [basemap, availableBasemaps]);
 
   // Prompt click & split line handlers
@@ -420,10 +441,113 @@ export const CadastralMap: React.FC<Props> = ({
     };
   }, [promptMode, splitMode, onPromptClick, onSplitLineDrawn]);
 
+  // Center map smoothly on user's current location when no drone run bounds override it (or when requested explicitly)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !userLocation) return;
+    if (!mapBundle?.wgs84_bounds || flyToLocationKey > 0) {
+      map.setView([userLocation.lat, userLocation.lon], 16, { animate: flyToLocationKey > 0 });
+    }
+  }, [userLocation?.lat, userLocation?.lon, flyToLocationKey, Boolean(mapBundle?.wgs84_bounds)]);
+
+  // Render Current Location pin + Local Surroundings (buildings, streets, parks, landmarks)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (surroundingsLayerRef.current && map.hasLayer(surroundingsLayerRef.current)) {
+      map.removeLayer(surroundingsLayerRef.current);
+      surroundingsLayerRef.current = null;
+    }
+
+    if (!showSurroundings && !userLocation) return;
+
+    const grp = L.layerGroup();
+
+    if (showSurroundings && surroundings?.geojson?.features?.length) {
+      L.geoJSON(surroundings.geojson as any, {
+        pmIgnore: true,
+        style: (feat: any) => {
+          const kind = feat?.properties?.kind;
+          if (kind === "survey_radius") {
+            return {
+              color: "#8B45F7",
+              weight: 1.5,
+              dashArray: "5, 5",
+              fillColor: "#8B45F7",
+              fillOpacity: 0.04,
+            };
+          }
+          if (kind === "building") {
+            return {
+              color: "#C49BFF",
+              weight: 1.2,
+              fillColor: "#8B45F7",
+              fillOpacity: 0.22,
+            };
+          }
+          if (kind === "road") {
+            return {
+              color: "#f59e0b",
+              weight: 2.2,
+              opacity: 0.8,
+            };
+          }
+          if (kind === "green") {
+            return {
+              color: "#10b981",
+              weight: 1.2,
+              fillColor: "#10b981",
+              fillOpacity: 0.22,
+            };
+          }
+          return { color: "#38bdf8", weight: 1.5, fillOpacity: 0.2 };
+        },
+        pointToLayer: (_feat: any, latlng: L.LatLng) => {
+          return L.circleMarker(latlng, {
+            radius: 5,
+            color: "#0ea5e9",
+            weight: 1.5,
+            fillColor: "#38bdf8",
+            fillOpacity: 0.85,
+            pmIgnore: true,
+          } as any);
+        },
+        onEachFeature: (feat: any, lyr: L.Layer) => {
+          const name = feat?.properties?.name;
+          if (name) {
+            lyr.bindTooltip(String(name), { sticky: true });
+          }
+        },
+      } as any).addTo(grp);
+    }
+
+    if (userLocation) {
+      L.circleMarker([userLocation.lat, userLocation.lon], {
+        radius: 8,
+        color: "#ffffff",
+        weight: 2.5,
+        fillColor: "#8B45F7",
+        fillOpacity: 0.95,
+        pmIgnore: true,
+      } as any)
+        .bindTooltip(
+          `Current Location${userLocation.label ? `: ${userLocation.label}` : ""} (${userLocation.lat.toFixed(
+            5
+          )}, ${userLocation.lon.toFixed(5)})`,
+          { sticky: true }
+        )
+        .addTo(grp);
+    }
+
+    grp.addTo(map);
+    surroundingsLayerRef.current = grp;
+  }, [userLocation, surroundings, showSurroundings]);
+
   // Render Orthophoto overlay + Vector Layers
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapBundle) return;
+    if (!map) return;
 
     Object.values(layersRef.current).forEach((lyr) => {
       if (map.hasLayer(lyr)) map.removeLayer(lyr);
@@ -433,6 +557,11 @@ export const CadastralMap: React.FC<Props> = ({
     if (orthoRef.current && map.hasLayer(orthoRef.current)) {
       map.removeLayer(orthoRef.current);
       orthoRef.current = null;
+    }
+
+    if (!mapBundle) {
+      lastFittedKeyRef.current = null;
+      return;
     }
 
     const bounds = mapBundle.wgs84_bounds as [[number, number], [number, number]] | null;

@@ -17,10 +17,10 @@ This project combines a **React + Vite + Leaflet/MapLibre/OpenLayers SPA** with 
 | Option | Lag Risk | Monthly Cost | Best For | Config Included |
 | --- | --- | --- | --- | --- |
 | **1. Always-On VPS + Docker Compose** (Hetzner CX22 / DigitalOcean / **Oracle Always Free ARM 24 GB RAM**) | **Lowest (No Cold Starts)** | Free (Oracle ARM) or ~\$5–7/mo | Fast local NVMe disk, PostGIS + Nginx + Backend together, zero cold start | [docker-compose.yml](../docker-compose.yml) |
-| **2. Google Cloud Run (2–4 GB RAM) + Vercel/Cloudflare Pages or Single Container** | **Low** (with `min-instances=1`) | Pay-per-use | Autoscaling HTTPS, fast CPU burst during pipeline runs | [Dockerfile](../Dockerfile), [frontend/vercel.json](../frontend/vercel.json) |
+| **2. Google Cloud Run (2–4 GB RAM) or Multi-Service Vercel** | **Low** (with `min-instances=1` or Fluid Compute) | Pay-per-use | Autoscaling HTTPS, unified Vite + FastAPI multi-service deploy | [Dockerfile](../Dockerfile), [vercel.json](../vercel.json) |
 | **3. Railway / Fly.io (2 GB+ RAM + Volume)** | **Low** | ~\$5–15/mo | Easiest 1-click GitHub push deploy with persistent `/app/data` | [railway.toml](../railway.toml), [Dockerfile](../Dockerfile) |
 | **4. Render Standard Plan (2 GB RAM + Disk)** | **Low** | Starter paid tier | Built-in Blueprint auto-deploy (`render.yaml`) | [render.yaml](../render.yaml) |
-| **5. Split Frontend CDN (Vercel/Cloudflare Pages) + GPU/CPU Backend (VM / Colab / RunPod)** | **Lowest UI Lag Worldwide** | Free CDN + backend cost | Fastest UI/map tile delivery worldwide while running heavy SAM ViT-B inference on GPU | [frontend/vercel.json](../frontend/vercel.json) |
+| **5. Split Frontend CDN (Vercel/Cloudflare Pages) + GPU/CPU Backend (VM / Colab / RunPod)** | **Lowest UI Lag Worldwide** | Free CDN + backend cost | Fastest UI/map tile delivery worldwide while running heavy SAM ViT-B inference on GPU | [vercel.json](../vercel.json) |
 
 > [!WARNING]
 > **Avoid 512 MB Free-Tier Containers for Geospatial/AI Backends:** Free 512 MB tiers (e.g., Render Free or tiny 256 MB dynos) sleep after inactivity (30–60 s cold-start lag) and will run out of memory when Rasterio + Scikit-Image + PyTorch load orthophotos. Always allocate **at least 2 GB RAM (4 GB recommended)** for the backend container.
@@ -70,14 +70,35 @@ docker compose up -d --build
 
 ---
 
-## Option C: Zero-Lag Global CDN Frontend (Vercel) + Separate Backend API
+## Option C: Vercel Multi-Service Deploy (`vercel.json` Services Mode)
 
-1. Deploy backend using [docker/Dockerfile.backend](../docker/Dockerfile.backend) (set `SERVE_FRONTEND_DIST=false`).
-2. Set backend `CORS_ORIGINS` (or `CORS_ORIGIN_REGEX`, e.g., `^https://.*\.vercel\.app$`) to your Vercel domain.
-3. Deploy `frontend/` to Vercel (uses [frontend/vercel.json](../frontend/vercel.json)) with environment variable:
-   - `VITE_API_BASE_URL=https://your-backend-domain.com/api`
+The root [vercel.json](../vercel.json) configures **two services** under a single Vercel project and shared domain:
+- `frontend` (`root: "frontend"`, `framework: "vite"`): Public SPA served at `/(.*)` with immutable asset caching and `no-cache` for `sw.js`/`index.html`.
+- `app` (`root: "."`, `framework: "fastapi"`, `entrypoint: "main.py"`): FastAPI backend publicly reachable at `/api/(.*)`, `/health`, and `/health/(.*)`.
 
-**Never** place `MAPTILER_API_KEY` or `FIREBASE_WEB_API_KEY` in Vercel environment variables — the backend proxies MapTiler tiles and handles Firebase auth securely.
+---
+
+## Option D: Pure Python Streamlit Workbench (`streamlit run app.py` / Streamlit Cloud)
+
+To run or host the complete platform in **100% pure Python** without Node.js/TypeScript:
+
+```bash
+cd urban-cadastral-ai
+streamlit run app.py
+```
+
+For **Streamlit Community Cloud** or a Docker/VPS host:
+- Set the **Main file path** to `urban-cadastral-ai/app.py`.
+- Dependency file: `urban-cadastral-ai/requirements.txt` (includes `streamlit>=1.68.0` and `streamlit-folium>=0.28.1`).
+- Keep `SECRET_KEY`, `DATABASE_URL`, `NVIDIA_API_KEY`, `GOOGLE_MAPS_API_KEY`, `GEOAPIFY_API_KEY`, `MAPTILER_API_KEY`, `HF_TOKEN`, and `ROBOFLOW_API_KEY` inside your environment variables or `.env` (never inside `.streamlit/config.toml` or source files).
+
+Test locally with:
+```bash
+cd urban-cadastral-ai
+vercel dev
+```
+
+For production on Vercel, set `SECRET_KEY` and an external PostGIS database URL (`DATABASE_URL`, e.g., Neon or Supabase PostGIS) plus optional server-side keys (`MAPTILER_API_KEY`, `HF_TOKEN`, `ROBOFLOW_API_KEY`, `FIREBASE_*`). Because `requirements.txt` includes PyTorch + GDAL/Rasterio, ensure **Vercel Fluid Compute / Large Functions** (`VERCEL_SUPPORT_LARGE_FUNCTIONS=1`) is enabled, or deploy heavy GPU/Docker inference via Options A/B above with `VITE_API_BASE_URL=https://your-backend-domain.com/api`.
 
 ---
 

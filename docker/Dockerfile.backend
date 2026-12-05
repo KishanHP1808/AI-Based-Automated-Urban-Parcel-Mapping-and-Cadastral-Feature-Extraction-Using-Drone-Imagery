@@ -22,7 +22,7 @@ WORKDIR /app
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir --index-url ${TORCH_INDEX_URL} torch>=2.2.0 torchvision>=0.17.0 && \
+    pip install --no-cache-dir --index-url ${TORCH_INDEX_URL} torch>=2.13.0 torchvision>=0.28.0 && \
     pip install --no-cache-dir -r requirements.txt
 
 COPY core_pipeline ./core_pipeline

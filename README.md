@@ -8,7 +8,7 @@
 ---
 
 ## Key Capabilities & Architecture
-1. **Shared AI/GIS Engine (`core_pipeline/`):** Used identically by both the FastAPI Web Backend and the Google Colab T4 GPU Notebook (`notebooks/cadastral_pipeline_colab.ipynb`).
+1. **Shared AI/GIS Engine (`core_pipeline/` + `backend/services/`):** Used identically by the **Pure Python Streamlit App (`app.py`)**, the **FastAPI Web Backend**, and the Google Colab T4 GPU Notebook (`notebooks/cadastral_pipeline_colab.ipynb`).
 2. **Five Enforced Boundary States:** `existing_cadastral`, `ai_detected`, `inferred_occluded` (dashed warning lines), `auto_adjusted` (ICP + Hierarchical LSA), and `manually_verified` (HITL approved).
 3. **Six Research-Backed Modules:**
    - **Module 1 (`preprocessing.py`):** Raster/vector validation, strict CRS detection (routes ungeoreferenced rasters to interactive GCP georeferencing), CLAHE/denoising/Scharr edges, overlapping tiling + seamless cross-seam mask stitching.
@@ -20,12 +20,24 @@
 
 ---
 
-## Quick Start 1: Single-Container Production Docker (One-Click Cloud Deploy)
+## Quick Start 1: Pure Python Web Application (Streamlit — No TypeScript Required)
+Run the entire platform (auth, project management, GeoTIFF/PNG upload & GCP georeferencing, 6-stage pipeline, interactive Folium map + location/surroundings explorer, HITL parcel verification, ablation charts, QGIS exports, and NVIDIA NIM assistant) directly in Python:
+```bash
+cd urban-cadastral-ai
+pip install -r requirements.txt
+streamlit run app.py
+```
+- **Pure Python UI:** http://localhost:8501  
+- **Seeded Dev Login:** `analyst@mitvtu.edu.in` / `cadastral2026` *(or click **Quick-Sign In as Demo Analyst**)*
+
+---
+
+## Quick Start 2: Single-Container Production Docker (One-Click Cloud Deploy)
 ```bash
 docker build -t urban-cadastral-ai:prod .
 docker run -p 8000:8000 -e SECRET_KEY="replace-with-random-secret" urban-cadastral-ai:prod
 ```
-Includes **Render (`render.yaml`)**, **Railway (`railway.toml`)**, **Vercel (`frontend/vercel.json`)**, and Docker Compose configs — see [Deployment Guide & Zero-Lag Options](documentation/DEPLOYMENT_GUIDE.md).
+Includes **Vercel Services (`vercel.json`)**, **Render (`render.yaml`)**, **Railway (`railway.toml`)**, and Docker Compose configs — see [Deployment Guide & Zero-Lag Options](documentation/DEPLOYMENT_GUIDE.md).
 
 ## Quick Start 2: Docker Compose (PostgreSQL 15 + PostGIS + Backend + Frontend)
 ```bash

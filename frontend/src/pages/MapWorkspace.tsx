@@ -1,9 +1,11 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   CheckCircle,
+  Crosshair,
   Eye,
   FileText,
   Layers,
+  MapPin,
   Maximize2,
   Minimize2,
   MousePointerClick,
@@ -13,10 +15,17 @@ import {
   GitMerge,
 } from "lucide-react";
 import { BoundaryBadge, BoundaryLegend } from "../components/BoundaryBadge";
-import { EmptyState } from "../components/CommandPrimitives";
 import { CadastralMap, LayerVisibility } from "../map/CadastralMap";
 import { api } from "../services/api";
 import { ProjectDTO, RunDTO } from "../types";
+import {
+  GeoPointLocation,
+  SurroundingsBundle,
+  fetchLocalSurroundings,
+  getInitialFastLocation,
+  requestBrowserLocation,
+  searchPlaceCoordinates,
+} from "../utils/locationSurroundings";
 
 const Dsm3DPreview = lazy(() =>
   import("../components/Dsm3DPreview").then((m) => ({ default: m.Dsm3DPreview }))
@@ -32,6 +41,9 @@ const OpenFreeMapView = lazy(() =>
 );
 const OpenLayersMapView = lazy(() =>
   import("../map/OpenLayersMapView").then((m) => ({ default: m.OpenLayersMapView }))
+);
+const GoogleMapsView = lazy(() =>
+  import("../map/GoogleMapsView").then((m) => ({ default: m.GoogleMapsView }))
 );
 
 const LazyFallback: React.FC<{ label?: string }> = ({ label = "Loading view..." }) => (
@@ -74,8 +86,135 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
   const [searchTerm, setSearchTerm] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
   const [bottomTab, setBottomTab] = useState<"attributes" | "explain" | "swipe" | "dsm3d" | "history">("attributes");
-  const [mapEngine, setMapEngine] = useState<"leaflet" | "maplibre" | "openlayers">("leaflet");
+  const [mapEngine, setMapEngine] = useState<"leaflet" | "maplibre" | "openlayers" | "google">("leaflet");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  const [userLocation, setUserLocation] = useState<GeoPointLocation>(() => getInitialFastLocation());
+  const [surroundings, setSurroundings] = useState<SurroundingsBundle | null>(null);
+  const [showSurroundings, setShowSurroundings] = useState(true);
+  const [flyToLocationKey, setFlyToLocationKey] = useState(0);
+  const [locating, setLocating] = useState(false);
+  const [placeQuery, setPlaceQuery] = useState("");
+  const [searchingPlace, setSearchingPlace] = useState(false);
+
+  const loadSurroundingsFor = async (loc: GeoPointLocation, signal?: AbortSignal) => {
+    const bundle = await fetchLocalSurroundings(loc, 380, signal);
+    if (!signal?.aborted) {
+      setSurroundings(bundle);
+      if (bundle.center.label) {
+        setUserLocation((prev) =>
+          Math.abs(prev.lat - bundle.center.lat) < 0.001 && Math.abs(prev.lon - bundle.center.lon) < 0.001
+            ? { ...prev, label: bundle.center.label }
+            : prev
+        );
+      }
+    }
+  };
+
+  // Auto-detect browser current location non-blockingly and load surrounding features
+  useEffect(() => {
+    const controller = new AbortController();
+    let mounted = true;
+
+    loadSurroundingsFor(userLocation, controller.signal);
+
+    requestBrowserLocation(false, 5000)
+      .then((gpsLoc) => {
+        if (!mounted) return;
+        setUserLocation(gpsLoc);
+        return loadSurroundingsFor(gpsLoc, controller.signal);
+      })
+      .catch(async () => {
+        if (!mounted || userLocation.source !== "fallback") return;
+        try {
+          const ipLoc = await api.getIpLocation();
+          if (mounted && ipLoc?.lat != null && ipLoc?.lon != null) {
+            const estimated: GeoPointLocation = {
+              lat: ipLoc.lat,
+              lon: ipLoc.lon,
+              source: "cached",
+              label: ipLoc.label || undefined,
+            };
+            setUserLocation(estimated);
+            await loadSurroundingsFor(estimated, controller.signal);
+          }
+        } catch {
+          // keep fast local fallback
+        }
+      });
+
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, []);
+
+  const handleLocateMe = async () => {
+    setLocating(true);
+    setStatusMsg(null);
+    try {
+      const gpsLoc = await requestBrowserLocation(true, 8000);
+      setUserLocation(gpsLoc);
+      setShowSurroundings(true);
+      setFlyToLocationKey((k) => k + 1);
+      await loadSurroundingsFor(gpsLoc);
+      setStatusMsg(
+        `Centered on current location (${gpsLoc.lat.toFixed(5)}, ${gpsLoc.lon.toFixed(5)})${
+          gpsLoc.accuracy_m ? ` • ±${gpsLoc.accuracy_m}m` : ""
+        }.`
+      );
+    } catch (e: any) {
+      try {
+        const ipLoc = await api.getIpLocation();
+        if (ipLoc?.lat != null && ipLoc?.lon != null) {
+          const estimated: GeoPointLocation = {
+            lat: ipLoc.lat,
+            lon: ipLoc.lon,
+            source: "cached",
+            label: ipLoc.label || undefined,
+          };
+          setUserLocation(estimated);
+          setShowSurroundings(true);
+          setFlyToLocationKey((k) => k + 1);
+          await loadSurroundingsFor(estimated);
+          setStatusMsg(
+            `GPS unavailable (${e?.message || "permission denied"}); centered on IP location (${ipLoc.label || `${ipLoc.lat.toFixed(4)}, ${ipLoc.lon.toFixed(4)}`}).`
+          );
+          return;
+        }
+      } catch {
+        // ignore IP lookup fallback errors
+      }
+      setStatusMsg(
+        `Browser location unavailable (${e?.message || "permission denied"}). Use place search to open any area's surroundings.`
+      );
+    } finally {
+      setLocating(false);
+    }
+  };
+
+  const handleSearchPlace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!placeQuery.trim()) return;
+    setSearchingPlace(true);
+    setStatusMsg(null);
+    try {
+      const found = await searchPlaceCoordinates(placeQuery);
+      if (!found) {
+        setStatusMsg(`No matching location found for "${placeQuery.trim()}".`);
+        return;
+      }
+      setUserLocation(found);
+      setShowSurroundings(true);
+      setFlyToLocationKey((k) => k + 1);
+      await loadSurroundingsFor(found);
+      setStatusMsg(`Opened ${found.label || placeQuery.trim()} and loaded local surroundings.`);
+    } catch (err: any) {
+      setStatusMsg(`Place lookup error: ${err?.message || "network unavailable"}`);
+    } finally {
+      setSearchingPlace(false);
+    }
+  };
 
   const loadRunData = async (runId: number) => {
     try {
@@ -122,6 +261,7 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
   }, [activeProject?.id]);
 
   useEffect(() => {
+    setFlyToLocationKey(0);
     if (activeRun?.id && activeRun.status === "completed") {
       loadRunData(activeRun.id);
     }
@@ -239,36 +379,194 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
   };
 
   if (!activeProject) {
+    const surrStats = surroundings?.stats;
     return (
-      <div className="space-y-4">
-        <EmptyState
-          icon={Layers}
-          title="No Active Study Area Selected"
-          description="Select or create a cadastral project from the Projects module to overlay UAV orthophotos and HITL parcel layers, or explore the OpenFreeMap Vector/3D map below."
-        />
-        <div className="inline-flex rounded-lg border border-[#E9E2D3]/20 bg-[#182922] p-0.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setMapEngine("maplibre")}
-            className={`rounded-md px-3 py-1 font-medium transition ${
-              mapEngine !== "openlayers" ? "bg-[#8B45F7] text-[#FAF7F1]" : "text-[#C9C1B1] hover:text-[#F3EFE6]"
-            }`}
-          >
-            MapLibre 3D (OpenFreeMap)
-          </button>
-          <button
-            type="button"
-            onClick={() => setMapEngine("openlayers")}
-            className={`rounded-md px-3 py-1 font-medium transition ${
-              mapEngine === "openlayers" ? "bg-[#8B45F7] text-[#FAF7F1]" : "text-[#C9C1B1] hover:text-[#F3EFE6]"
-            }`}
-          >
-            OpenLayers (OpenFreeMap)
-          </button>
+      <div className="space-y-3">
+        <div className="geo-panel rounded-2xl p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#F3EFE6]">
+                <MapPin className="h-4 w-4 text-[#C49BFF] shrink-0" />
+                <span className="truncate">
+                  {surrStats?.placeLabel || userLocation.label || "Current Location Surroundings"}
+                </span>
+                <span className="hidden sm:inline font-mono text-[11px] text-[#C9C1B1]">
+                  ({userLocation.lat.toFixed(4)}, {userLocation.lon.toFixed(4)})
+                </span>
+              </div>
+              <p className="text-[11px] text-[#C9C1B1] mt-0.5">
+                {surrStats && surrStats.source !== "offline-grid"
+                  ? `Surroundings (${surroundings?.radiusMeters ?? 380}m): ${surrStats.buildings} buildings • ${surrStats.roads} streets • ${surrStats.greenAreas} green areas • ${surrStats.landmarks} landmarks`
+                  : "Live neighborhood view centered on your location. Create/select a project to overlay drone parcels."}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <form onSubmit={handleSearchPlace} className="flex items-center gap-1">
+                <input
+                  value={placeQuery}
+                  onChange={(e) => setPlaceQuery(e.target.value)}
+                  placeholder="Jump to city / neighborhood..."
+                  className="geo-input rounded-lg px-2.5 py-1 text-xs w-44 sm:w-52"
+                />
+                <button
+                  type="submit"
+                  disabled={searchingPlace}
+                  className="geo-btn-secondary rounded-lg px-2.5 py-1 font-medium"
+                >
+                  {searchingPlace ? "..." : "Go"}
+                </button>
+              </form>
+
+              <button
+                type="button"
+                onClick={handleLocateMe}
+                disabled={locating}
+                className="geo-btn-primary rounded-lg px-2.5 py-1 font-semibold inline-flex items-center gap-1"
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+                {locating ? "Locating..." : "My Location"}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowSurroundings((s) => !s)}
+                className={`rounded-lg px-2.5 py-1 border font-medium transition ${
+                  showSurroundings
+                    ? "bg-emerald-600/25 border-emerald-400/60 text-emerald-200"
+                    : "geo-btn-secondary"
+                }`}
+              >
+                Surroundings
+              </button>
+
+              <div className="inline-flex rounded-lg border border-[#E9E2D3]/20 bg-[#182922] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setMapEngine("leaflet")}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    mapEngine === "leaflet" ? "bg-[#8B45F7] text-[#FAF7F1]" : "text-[#C9C1B1] hover:text-[#F3EFE6]"
+                  }`}
+                >
+                  Leaflet Fast
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMapEngine("maplibre")}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    mapEngine === "maplibre" ? "bg-[#8B45F7] text-[#FAF7F1]" : "text-[#C9C1B1] hover:text-[#F3EFE6]"
+                  }`}
+                >
+                  MapLibre 3D
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMapEngine("openlayers")}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    mapEngine === "openlayers" ? "bg-[#8B45F7] text-[#FAF7F1]" : "text-[#C9C1B1] hover:text-[#F3EFE6]"
+                  }`}
+                >
+                  OpenLayers
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMapEngine("google")}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    mapEngine === "google" ? "bg-[#8B45F7] text-[#FAF7F1]" : "text-[#C9C1B1] hover:text-[#F3EFE6]"
+                  }`}
+                >
+                  Google Maps
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {showSurroundings && (
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#D5CCB9] pt-2 border-t border-[#E9E2D3]/12">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-[#8B45F7] border border-[#C49BFF]" /> Buildings
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-0.5 w-4 bg-amber-400" /> Streets
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500/70 border border-emerald-400" /> Green Areas
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full bg-sky-400 border border-white" /> Landmarks
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full bg-[#8B45F7] border-2 border-white" /> Current Location
+              </span>
+            </div>
+          )}
         </div>
-        <Suspense fallback={<LazyFallback label="Loading map engine..." />}>
-          {mapEngine === "openlayers" ? <OpenLayersMapView /> : <OpenFreeMapView />}
-        </Suspense>
+
+        {statusMsg && (
+          <div className="rounded-xl border border-[#8B45F7]/50 bg-[#8B45F7]/15 px-3.5 py-2 text-xs text-[#F3EFE6]">
+            {statusMsg}
+          </div>
+        )}
+
+        <div className="min-h-[540px]">
+          {mapEngine === "leaflet" ? (
+            <CadastralMap
+              mapBundle={null}
+              orthophotoOpacity={0.85}
+              visibility={visibility}
+              selectedParcelCode={null}
+              mergeSelection={[]}
+              promptMode={false}
+              splitMode={false}
+              userLocation={userLocation}
+              surroundings={surroundings}
+              showSurroundings={showSurroundings}
+              flyToLocationKey={flyToLocationKey}
+              onSelectParcel={() => {}}
+              onToggleMergeParcel={() => {}}
+              onGeometryEdited={() => {}}
+              onPromptClick={() => {}}
+              onSplitLineDrawn={() => {}}
+            />
+          ) : mapEngine === "openlayers" ? (
+            <Suspense fallback={<LazyFallback label="Loading OpenLayers map..." />}>
+              <OpenLayersMapView
+                userLocation={userLocation}
+                surroundings={surroundings}
+                showSurroundings={showSurroundings}
+                flyToLocationKey={flyToLocationKey}
+                onLocateMe={handleLocateMe}
+              />
+            </Suspense>
+          ) : mapEngine === "google" ? (
+            <Suspense fallback={<LazyFallback label="Loading Google Maps & Places..." />}>
+              <GoogleMapsView
+                userLocation={userLocation}
+                surroundings={surroundings}
+                showSurroundings={showSurroundings}
+                flyToLocationKey={flyToLocationKey}
+                onLocateMe={handleLocateMe}
+                onPlacePicked={(loc) => {
+                  setUserLocation(loc);
+                  setShowSurroundings(true);
+                  setFlyToLocationKey((k) => k + 1);
+                  void loadSurroundingsFor(loc);
+                }}
+                onFallbackFastMap={() => setMapEngine("leaflet")}
+              />
+            </Suspense>
+          ) : (
+            <Suspense fallback={<LazyFallback label="Loading MapLibre 3D view..." />}>
+              <OpenFreeMapView
+                userLocation={userLocation}
+                surroundings={surroundings}
+                showSurroundings={showSurroundings}
+                flyToLocationKey={flyToLocationKey}
+                onLocateMe={handleLocateMe}
+              />
+            </Suspense>
+          )}
+        </div>
       </div>
     );
   }
@@ -309,6 +607,15 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
               }`}
             >
               OpenLayers
+            </button>
+            <button
+              type="button"
+              onClick={() => setMapEngine("google")}
+              className={`rounded-md px-2.5 py-0.5 font-medium transition ${
+                mapEngine === "google" ? "bg-[#8B45F7] text-[#FAF7F1]" : "text-[#C9C1B1] hover:text-[#F3EFE6]"
+              }`}
+            >
+              Google Maps
             </button>
           </div>
           <select
@@ -382,6 +689,45 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
             <Scissors className="h-3.5 w-3.5" /> Split Mode
           </button>
 
+          <button
+            type="button"
+            onClick={handleLocateMe}
+            disabled={locating}
+            className="rounded-lg px-2.5 py-1 border flex items-center gap-1 font-medium geo-btn-secondary"
+            title="Center map on your current browser location & load local surroundings"
+          >
+            <Crosshair className="h-3.5 w-3.5 text-[#C49BFF]" />
+            {locating ? "Locating..." : "My Location"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSurroundings((s) => !s)}
+            className={`rounded-lg px-2.5 py-1 border font-medium transition ${
+              showSurroundings
+                ? "bg-emerald-600/25 border-emerald-400/60 text-emerald-200"
+                : "geo-btn-secondary"
+            }`}
+          >
+            Surroundings
+          </button>
+
+          <form onSubmit={handleSearchPlace} className="hidden xl:flex items-center gap-1">
+            <input
+              value={placeQuery}
+              onChange={(e) => setPlaceQuery(e.target.value)}
+              placeholder="Jump to area..."
+              className="geo-input rounded-lg px-2 py-1 text-xs w-32"
+            />
+            <button
+              type="submit"
+              disabled={searchingPlace}
+              className="geo-btn-secondary rounded-lg px-2 py-1 text-xs font-medium"
+            >
+              Go
+            </button>
+          </form>
+
           {mergeSelection.length >= 2 && (
             <button
               onClick={handleMerge}
@@ -420,6 +766,10 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
               promptMode={promptMode}
               splitMode={splitMode}
               promptFeature={promptFeature}
+              userLocation={userLocation}
+              surroundings={surroundings}
+              showSurroundings={showSurroundings}
+              flyToLocationKey={flyToLocationKey}
               onSelectParcel={handleSelectParcel}
               onToggleMergeParcel={handleToggleMerge}
               onGeometryEdited={handleGeometryEdited}
@@ -432,7 +782,32 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
                 mapBundle={mapBundle}
                 visibility={visibility}
                 selectedParcelCode={selectedParcel?.parcel_code || null}
+                userLocation={userLocation}
+                surroundings={surroundings}
+                showSurroundings={showSurroundings}
+                flyToLocationKey={flyToLocationKey}
+                onLocateMe={handleLocateMe}
                 onSelectParcel={handleSelectParcel}
+              />
+            </Suspense>
+          ) : mapEngine === "google" ? (
+            <Suspense fallback={<LazyFallback label="Loading Google Maps & Places..." />}>
+              <GoogleMapsView
+                mapBundle={mapBundle}
+                visibility={visibility}
+                userLocation={userLocation}
+                surroundings={surroundings}
+                showSurroundings={showSurroundings}
+                flyToLocationKey={flyToLocationKey}
+                onLocateMe={handleLocateMe}
+                onPlacePicked={(loc) => {
+                  setUserLocation(loc);
+                  setShowSurroundings(true);
+                  setFlyToLocationKey((k) => k + 1);
+                  void loadSurroundingsFor(loc);
+                }}
+                onSelectParcel={handleSelectParcel}
+                onFallbackFastMap={() => setMapEngine("leaflet")}
               />
             </Suspense>
           ) : (
@@ -440,6 +815,11 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
               <OpenLayersMapView
                 mapBundle={mapBundle}
                 visibility={visibility}
+                userLocation={userLocation}
+                surroundings={surroundings}
+                showSurroundings={showSurroundings}
+                flyToLocationKey={flyToLocationKey}
+                onLocateMe={handleLocateMe}
                 onSelectParcel={handleSelectParcel}
               />
             </Suspense>

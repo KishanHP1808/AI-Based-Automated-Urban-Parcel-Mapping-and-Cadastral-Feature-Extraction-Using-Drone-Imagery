@@ -1,0 +1,60 @@
+[project]
+name = "urban-cadastral-ai"
+version = "1.0.0"
+description = "AI-Based Automated Urban Parcel Mapping & Cadastral Feature Extraction API"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "numpy>=1.26.0,<2.3.0",
+  "scipy>=1.12.0",
+  "scikit-learn>=1.5.0",
+  "scikit-image>=0.22.0",
+  "opencv-python-headless>=4.9.0",
+  "Pillow>=13.0.0",
+  "PyYAML>=6.0.1",
+  "torch>=2.13.0",
+  "torchvision>=0.28.0",
+  "segment-anything>=1.0",
+  "rasterio>=1.3.10",
+  "geopandas>=1.1.2",
+  "shapely>=2.0.3",
+  "pyproj>=3.6.1",
+  "fiona>=1.10.1",
+  "reportlab>=4.1.0",
+  "matplotlib>=3.8.3",
+  "folium>=0.16.0",
+  "fastapi>=0.111.0",
+  "uvicorn[standard]>=0.29.0",
+  "python-multipart>=0.0.31",
+  "pydantic>=2.7.0",
+  "pydantic-settings>=2.2.1",
+  "email-validator>=2.1.0",
+  "SQLAlchemy>=2.0.29",
+  "GeoAlchemy2>=0.15.1",
+  "alembic>=1.13.1",
+  "psycopg[binary]>=3.1.18",
+  "PyJWT[crypto]>=2.15.1",
+  "passlib[bcrypt]>=1.7.4",
+  "bcrypt==4.0.1",
+  "httpx>=0.27.0",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=9.0.3",
+]
+ui = [
+  "streamlit>=1.68.0",
+  "streamlit-folium>=0.28.1",
+]
+
+[tool.vercel]
+entrypoint = "main.py"
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

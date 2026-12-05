@@ -5,25 +5,29 @@ import LayerGroup from "ol/layer/Group.js";
 import VectorLayer from "ol/layer/Vector.js";
 import VectorSource from "ol/source/Vector.js";
 import GeoJSON from "ol/format/GeoJSON.js";
-import { Fill, Stroke, Style } from "ol/style.js";
+import { Fill, Stroke, Style, Circle as CircleStyle } from "ol/style.js";
 import { fromLonLat, transformExtent } from "ol/proj.js";
 import { apply } from "ol-mapbox-style";
 import "ol/ol.css";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Crosshair } from "lucide-react";
 import { LayerVisibility } from "./CadastralMap";
-import openFreeMapStyle from "./openfreemapLibertyStyle.json";
+import { GeoPointLocation, SurroundingsBundle, getInitialFastLocation } from "../utils/locationSurroundings";
 
 type OlStyleMode = "liberty" | "backup-json";
 
 interface Props {
   mapBundle?: any;
   visibility?: LayerVisibility;
+  userLocation?: GeoPointLocation | null;
+  surroundings?: SurroundingsBundle | null;
+  showSurroundings?: boolean;
+  flyToLocationKey?: number;
+  onLocateMe?: () => void;
   onSelectParcel?: (parcelProps: any) => void;
 }
 
 const LIBERTY_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
-const DEFAULT_CENTER_LONLAT: [number, number] = [13.388, 52.517];
-const DEFAULT_ZOOM = 10.5;
+const DEFAULT_ZOOM = 16;
 
 const OVERLAY_SPECS: Array<{
   bundleKey: string;
@@ -76,6 +80,11 @@ const OVERLAY_SPECS: Array<{
 export const OpenLayersMapView: React.FC<Props> = ({
   mapBundle,
   visibility,
+  userLocation,
+  surroundings,
+  showSurroundings = true,
+  flyToLocationKey = 0,
+  onLocateMe,
   onSelectParcel,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -91,6 +100,7 @@ export const OpenLayersMapView: React.FC<Props> = ({
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
+    const initialLoc = userLocation || getInitialFastLocation();
     const openfreemap = new LayerGroup();
     const overlays = new LayerGroup();
 
@@ -98,7 +108,7 @@ export const OpenLayersMapView: React.FC<Props> = ({
       target: containerRef.current,
       layers: [openfreemap, overlays],
       view: new View({
-        center: fromLonLat(DEFAULT_CENTER_LONLAT),
+        center: fromLonLat([initialLoc.lon, initialLoc.lat]),
         zoom: DEFAULT_ZOOM,
       }),
     });
@@ -135,8 +145,15 @@ export const OpenLayersMapView: React.FC<Props> = ({
     setMapError(null);
     group.getLayers().clear();
 
-    const styleInput = styleMode === "liberty" ? LIBERTY_STYLE_URL : openFreeMapStyle;
-    apply(group, styleInput).catch((err: any) => {
+    const applyOlStyle = async () => {
+      const styleInput =
+        styleMode === "liberty"
+          ? LIBERTY_STYLE_URL
+          : (await import("./openfreemapLibertyStyle.json")).default;
+      if (cancelled) return;
+      await apply(group, styleInput);
+    };
+    applyOlStyle().catch((err: any) => {
       if (!cancelled) {
         setMapError(`OpenLayers OpenFreeMap style error: ${err?.message || "network unavailable"}`);
       }
@@ -147,18 +164,87 @@ export const OpenLayersMapView: React.FC<Props> = ({
     };
   }, [styleMode]);
 
-  // Sync GeoJSON vector overlays
+  // Sync GeoJSON vector overlays & local surroundings
   useEffect(() => {
     const group = overlayGroupRef.current;
     if (!group) return;
     const layers = group.getLayers();
     layers.clear();
 
-    if (!mapBundle?.layers) return;
     const format = new GeoJSON({
       dataProjection: "EPSG:4326",
       featureProjection: "EPSG:3857",
     });
+
+    if (showSurroundings && surroundings?.geojson?.features?.length) {
+      const surrSource = new VectorSource({
+        features: format.readFeatures(surroundings.geojson),
+      });
+      const surrLayer = new VectorLayer({
+        source: surrSource,
+        style: (feat) => {
+          const kind = feat.get("kind");
+          if (kind === "road") {
+            return new Style({ stroke: new Stroke({ color: "#f59e0b", width: 2.2 }) });
+          }
+          if (kind === "green") {
+            return new Style({
+              stroke: new Stroke({ color: "#10b981", width: 1.2 }),
+              fill: new Fill({ color: "rgba(16, 185, 129, 0.22)" }),
+            });
+          }
+          if (kind === "building") {
+            return new Style({
+              stroke: new Stroke({ color: "#C49BFF", width: 1.2 }),
+              fill: new Fill({ color: "rgba(139, 69, 247, 0.22)" }),
+            });
+          }
+          if (kind === "survey_radius") {
+            return new Style({
+              stroke: new Stroke({ color: "#8B45F7", width: 1.5, lineDash: [5, 5] }),
+              fill: new Fill({ color: "rgba(139, 69, 247, 0.04)" }),
+            });
+          }
+          return new Style({
+            image: new CircleStyle({
+              radius: 5,
+              fill: new Fill({ color: "#38bdf8" }),
+              stroke: new Stroke({ color: "#ffffff", width: 1.5 }),
+            }),
+          });
+        },
+      });
+      layers.push(surrLayer);
+    }
+
+    if (userLocation) {
+      const userSource = new VectorSource({
+        features: format.readFeatures({
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              properties: { name: "Current Location" },
+              geometry: { type: "Point", coordinates: [userLocation.lon, userLocation.lat] },
+            },
+          ],
+        }),
+      });
+      layers.push(
+        new VectorLayer({
+          source: userSource,
+          style: new Style({
+            image: new CircleStyle({
+              radius: 8,
+              fill: new Fill({ color: "#8B45F7" }),
+              stroke: new Stroke({ color: "#ffffff", width: 2.5 }),
+            }),
+          }),
+        })
+      );
+    }
+
+    if (!mapBundle?.layers) return;
 
     for (const spec of OVERLAY_SPECS) {
       const fc = mapBundle.layers[spec.bundleKey];
@@ -184,7 +270,19 @@ export const OpenLayersMapView: React.FC<Props> = ({
       }
       layers.push(vLayer);
     }
-  }, [mapBundle, visibility]);
+  }, [mapBundle, visibility, userLocation, surroundings, showSurroundings]);
+
+  useEffect(() => {
+    const view = mapRef.current?.getView();
+    if (!view || !userLocation) return;
+    if (!mapBundle?.wgs84_bounds || flyToLocationKey > 0) {
+      view.animate({
+        center: fromLonLat([userLocation.lon, userLocation.lat]),
+        zoom: DEFAULT_ZOOM,
+        duration: flyToLocationKey > 0 ? 500 : 200,
+      });
+    }
+  }, [userLocation?.lat, userLocation?.lon, flyToLocationKey, Boolean(mapBundle?.wgs84_bounds)]);
 
   // Fit bounds when a run is loaded
   useEffect(() => {
@@ -202,11 +300,16 @@ export const OpenLayersMapView: React.FC<Props> = ({
     }
   }, [mapBundle?.wgs84_bounds]);
 
-  const handleResetBerlin = () => {
+  const handleResetCurrentLocation = () => {
+    if (onLocateMe) {
+      onLocateMe();
+      return;
+    }
+    const target = userLocation || getInitialFastLocation();
     const view = mapRef.current?.getView();
     if (!view) return;
     view.animate({
-      center: fromLonLat(DEFAULT_CENTER_LONLAT),
+      center: fromLonLat([target.lon, target.lat]),
       zoom: DEFAULT_ZOOM,
       duration: 500,
     });
@@ -243,10 +346,10 @@ export const OpenLayersMapView: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            onClick={handleResetBerlin}
-            className="px-2.5 py-0.5 rounded-md font-medium bg-[#263F36] text-[#E9E2D3] hover:bg-[#314F44] transition"
+            onClick={handleResetCurrentLocation}
+            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md font-medium bg-[#263F36] text-[#E9E2D3] hover:bg-[#314F44] transition"
           >
-            Berlin (10.5)
+            <Crosshair className="h-3 w-3 text-[#C49BFF]" /> My Location
           </button>
         </div>
 

@@ -16,10 +16,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
+import jwt
 from fastapi import HTTPException
-from jose import jwt
 
-from ..settings import is_placeholder_value, mask_secret, settings
+from ..settings import is_placeholder_value, mask_secret, redact_secrets, settings
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +131,7 @@ def validate_firebase_config(live: bool = False) -> Dict[str, Any]:
         except Exception as exc:
             valid = False
             status = "unreachable"
-            msg = f"Firebase verification failed ({exc})."
+            msg = f"Firebase verification failed ({redact_secrets(str(exc))})."
 
     return {
         "key": "firebase",
@@ -245,7 +245,7 @@ def _identity_request(action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         with httpx.Client(timeout=10.0) as client:
             resp = client.post(url, json=payload)
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"Firebase Auth network error ({exc}).")
+        raise HTTPException(status_code=502, detail=f"Firebase Auth network error ({redact_secrets(str(exc))}).")
 
     data = resp.json() if resp.content else {}
     if resp.status_code == 200:

@@ -119,6 +119,49 @@ export const api = {
   getIntegrationsStatus: () => apiFetch<any>("/integrations/status"),
   validateIntegrations: () => apiFetch<any>("/integrations/validate", { method: "POST" }),
   getBasemapConfig: () => apiFetch<any>("/basemaps/config"),
+  searchLocation: (q: string, limit = 5) =>
+    apiFetch<{
+      configured: boolean;
+      source: string;
+      results: Array<{
+        name: string;
+        label: string;
+        formatted_address: string;
+        primary_type: string;
+        lat: number;
+        lon: number;
+      }>;
+    }>(`/location/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+  getNearbyLocation: (lat: number, lon: number, radiusM = 450) =>
+    apiFetch<{
+      configured: boolean;
+      source: string;
+      area_label: string | null;
+      count?: number;
+      features: any[];
+    }>(`/location/nearby?lat=${lat}&lon=${lon}&radius_m=${radiusM}`),
+  getGoogleMapsJsConfig: () =>
+    apiFetch<{
+      enabled: boolean;
+      libraries: string[];
+      script_url: string | null;
+      message?: string | null;
+    }>("/location/maps-js-config"),
+  reverseGeocode: (lat: number, lon: number) =>
+    apiFetch<{
+      configured: boolean;
+      source: string;
+      label: string | null;
+      formatted: string | null;
+    }>(`/location/reverse?lat=${lat}&lon=${lon}`),
+  getIpLocation: () =>
+    apiFetch<{
+      configured: boolean;
+      source: string;
+      lat: number | null;
+      lon: number | null;
+      label: string | null;
+    }>("/location/ip-locate"),
   downloadHfWeights: (payload: { repo_id?: string; filename?: string; revision?: string } = {}) =>
     apiFetch<any>("/integrations/huggingface/download-weights", {
       method: "POST",
@@ -132,6 +175,11 @@ export const api = {
     export_format?: string;
   }) =>
     apiFetch<any>("/integrations/roboflow/import-dataset", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  analyzeWithNvidia: (payload: { prompt: string; context?: Record<string, any>; model?: string }) =>
+    apiFetch<{ model: string; reply: string; usage?: any }>("/integrations/nvidia/analyze", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

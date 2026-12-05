@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 from urllib.parse import quote_plus
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -41,6 +43,15 @@ def mask_secret(value: Optional[str]) -> Optional[str]:
     if not cleaned:
         return None
     return "••••••••••••"
+
+
+def redact_secrets(text: Any) -> str:
+    """Scrub secret tokens and URL query credentials from exception messages/logs."""
+    out = "" if text is None else str(text)
+    out = re.sub(r"([?&](?:key|apiKey|api_key|token)=)[^&\s'\"]+", r"\1[REDACTED]", out)
+    out = re.sub(r"AIza[0-9A-Za-z\-_]{10,}", "[REDACTED]", out)
+    out = re.sub(r"nvapi-[0-9A-Za-z\-_]{10,}", "[REDACTED]", out)
+    return out
 
 
 class Settings(BaseSettings):
@@ -95,6 +106,16 @@ class Settings(BaseSettings):
     ROBOFLOW_PROJECT: str = ""
     ROBOFLOW_VERSION: str = "1"
 
+    # Optional NVIDIA NIM AI integration (server-side only advisory cadastral assistant)
+    NVIDIA_API_KEY: str = ""
+    NVIDIA_MODEL: str = "meta/llama-3.1-8b-instruct"
+    NVIDIA_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
+
+    # Optional Google Maps / Places API (New), Maps JS SDK, & Geoapify Location APIs
+    GOOGLE_MAPS_API_KEY: str = ""
+    GOOGLE_MAPS_JS_API_KEY: str = ""
+    GEOAPIFY_API_KEY: str = ""
+
     # Optional Google Earth Engine integration
     GEE_ENABLED: bool = False
     GEE_PROJECT_ID: str = ""
@@ -111,6 +132,26 @@ class Settings(BaseSettings):
 
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
     CORS_ORIGIN_REGEX: str = ""
+
+    @property
+    def is_vercel(self) -> bool:
+        return os.getenv("VERCEL") == "1" or bool(os.getenv("VERCEL_ENV"))
+
+    def model_post_init(self, __context: Any) -> None:
+        if self.is_vercel:
+            # Vercel Serverless /var/task bundle is read-only; default runtime storage under /tmp
+            if self.DATA_DIR == "./data":
+                self.DATA_DIR = "/tmp/cadastral_data"
+            if self.UPLOAD_DIR == "./data/uploads":
+                self.UPLOAD_DIR = "/tmp/cadastral_data/uploads"
+            if self.OUTPUT_DIR == "./data/outputs":
+                self.OUTPUT_DIR = "/tmp/cadastral_data/outputs"
+            if self.MODEL_DIR == "./data/models":
+                self.MODEL_DIR = "/tmp/cadastral_data/models"
+            if self.SAM_CHECKPOINT_PATH == "./data/models/sam_vit_b_01ec64.pth":
+                self.SAM_CHECKPOINT_PATH = "/tmp/cadastral_data/models/sam_vit_b_01ec64.pth"
+            # Vercel Services serves the Vite frontend via its own `frontend` service
+            self.SERVE_FRONTEND_DIST = False
 
     @property
     def postgres_dsn(self) -> str:
@@ -132,11 +173,22 @@ class Settings(BaseSettings):
             return "sqlite:///./data/dev.db"
         if explicit:
             return explicit
+        if self.is_vercel and self.POSTGRES_HOST == "localhost":
+            return "sqlite:////tmp/cadastral_data/dev.db"
         return self.postgres_dsn
 
     @property
     def cors_origin_list(self) -> List[str]:
-        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+        origins = [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+        if "*" in origins:
+            return ["*"]
+        for env_key in ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+            host = (os.getenv(env_key) or "").strip()
+            if host:
+                url = host if host.startswith(("http://", "https://")) else f"https://{host}"
+                if url not in origins:
+                    origins.append(url)
+        return origins
 
     def ensure_directories(self) -> None:
         for p in [self.DATA_DIR, self.UPLOAD_DIR, self.OUTPUT_DIR, self.MODEL_DIR]:

@@ -303,3 +303,12 @@ def reproject_geometry(geom: Any, transformer: Any) -> Any:
         geom,
         lambda coords: np.column_stack(transformer.transform(coords[:, 0], coords[:, 1])) if len(coords) else coords,
     )
+
+
+def sanitize_gtiff_profile(profile: Dict[str, Any]) -> Dict[str, Any]:
+    """Drop conflicting block-size keys when tiled=False so GDAL avoids CPLE_IllegalArg warnings."""
+    clean = dict(profile)
+    if not clean.get("tiled"):
+        clean.pop("blockxsize", None)
+        clean.pop("blockysize", None)
+    return clean

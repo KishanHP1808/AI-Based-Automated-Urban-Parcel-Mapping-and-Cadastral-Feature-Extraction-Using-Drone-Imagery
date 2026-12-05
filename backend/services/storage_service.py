@@ -4,18 +4,15 @@ from __future__ import annotations
 
 import io
 import re
-import shutil
 import uuid
-import zipfile
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict
 
 import cv2
 import numpy as np
 import rasterio
 from fastapi import HTTPException, UploadFile
 from PIL import Image
-from pyproj import Transformer
 from rasterio.warp import transform_bounds
 
 from core_pipeline.preprocessing import (

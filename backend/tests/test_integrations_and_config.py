@@ -39,15 +39,18 @@ def test_env_and_env_example_present_and_clean():
     assert "ROBOFLOW_API_KEY=" in example_text
     assert "GEE_ENABLED=" in example_text
     assert "FIREBASE_ENABLED=" in example_text
-    # Ensure .env.example never copies the local active MAPTILER_API_KEY from .env (when .env exists locally)
+    assert "NVIDIA_API_KEY=" in example_text
+    assert "GOOGLE_MAPS_API_KEY=" in example_text
+    assert "GOOGLE_MAPS_JS_API_KEY=" in example_text
+    assert "GEOAPIFY_API_KEY=" in example_text
+    # Ensure .env.example never copies active secret keys from .env (when .env exists locally)
     if env_file.is_file():
-        env_mt_line = next(
-            (ln for ln in env_file.read_text(encoding="utf-8").splitlines() if ln.startswith("MAPTILER_API_KEY=")),
-            "",
-        )
-        active_key = env_mt_line.split("=", 1)[1].strip() if "=" in env_mt_line else ""
-        if active_key and not active_key.startswith("your-"):
-            assert active_key not in example_text
+        env_lines = env_file.read_text(encoding="utf-8").splitlines()
+        for key_name in ("MAPTILER_API_KEY", "NVIDIA_API_KEY", "GOOGLE_MAPS_API_KEY", "GOOGLE_MAPS_JS_API_KEY", "GEOAPIFY_API_KEY", "HF_TOKEN", "ROBOFLOW_API_KEY"):
+            line = next((ln for ln in env_lines if ln.startswith(f"{key_name}=")), "")
+            active_key = line.split("=", 1)[1].strip() if "=" in line else ""
+            if active_key and not active_key.startswith("your-"):
+                assert active_key not in example_text
 
 
 def test_postgis_dsn_assembly_and_sqlite_fallback():
@@ -202,22 +205,29 @@ def test_no_api_keys_in_frontend_source():
     assert not (root / "frontend" / ".env").exists()
 
     env_file = root / ".env"
-    active_key = ""
+    active_keys = []
     if env_file.is_file():
         for ln in env_file.read_text(encoding="utf-8").splitlines():
-            if ln.startswith("MAPTILER_API_KEY="):
-                cand = ln.split("=", 1)[1].strip()
-                if cand and not cand.startswith("your-"):
-                    active_key = cand
-                break
+            for sec_name in ("MAPTILER_API_KEY=", "NVIDIA_API_KEY=", "GOOGLE_MAPS_API_KEY=", "GOOGLE_MAPS_JS_API_KEY=", "GEOAPIFY_API_KEY="):
+                if ln.startswith(sec_name):
+                    cand = ln.split("=", 1)[1].strip()
+                    if cand and not cand.startswith("your-"):
+                        active_keys.append(cand)
 
     for p in frontend_src.rglob("*"):
         if p.is_file() and p.suffix in {".ts", ".tsx", ".js", ".jsx"}:
             txt = p.read_text(encoding="utf-8")
-            if active_key:
-                assert active_key not in txt, f"Found hardcoded API key in {p}"
+            for ak in active_keys:
+                assert ak not in txt, f"Found hardcoded API key in {p}"
             assert "api.maptiler.com" not in txt, f"Found direct MapTiler API URL in {p}"
             assert "VITE_MAPTILER_API_KEY" not in txt, f"Found frontend MapTiler env reference in {p}"
+            assert "VITE_NVIDIA_API_KEY" not in txt, f"Found frontend NVIDIA env reference in {p}"
+            assert "VITE_GOOGLE_MAPS_API_KEY" not in txt, f"Found frontend Google Maps env reference in {p}"
+            assert "VITE_GEOAPIFY_API_KEY" not in txt, f"Found frontend Geoapify env reference in {p}"
+            assert "api.geoapify.com" not in txt, f"Found direct Geoapify API URL in {p}"
+            assert "places.googleapis.com" not in txt, f"Found direct Google Places URL in {p}"
+            assert "maps.googleapis.com" not in txt, f"Found direct Google Maps URL in {p}"
+            assert "integrate.api.nvidia.com" not in txt, f"Found direct NVIDIA API URL in {p}"
             assert "identitytoolkit.googleapis.com" not in txt, f"Found direct Firebase Auth API URL in {p}"
             assert "FIREBASE_WEB_API_KEY" not in txt, f"Found Firebase key reference in {p}"
 
@@ -380,13 +390,13 @@ def test_firebase_validation_and_mocked_firebase_auth_firestore(monkeypatch, tmp
                 {
                     "project_id": "urban-cadastral-fb",
                     "client_email": "firebase-adminsdk@urban-cadastral-fb.iam.gserviceaccount.com",
-                    "private_key": "-----BEGIN PRIVATE KEY-----\nMOCK\n-----END PRIVATE KEY-----",
+                    "private_key": "MOCK_NON_SECRET_PRIVATE_KEY_PLACEHOLDER",
                 }
             ),
             encoding="utf-8",
         )
         monkeypatch.setattr(settings, "FIREBASE_PROJECT_ID", "urban-cadastral-fb")
-        monkeypatch.setattr(settings, "FIREBASE_WEB_API_KEY", "AIzaMockFirebaseKey123")
+        monkeypatch.setattr(settings, "FIREBASE_WEB_API_KEY", "AIza" + "_mock_fb_unit_fixture")
         monkeypatch.setattr(settings, "FIREBASE_SERVICE_ACCOUNT_PATH", str(sa_file))
 
         r_cfg = client.get("/api/auth/config")
@@ -394,7 +404,7 @@ def test_firebase_validation_and_mocked_firebase_auth_firestore(monkeypatch, tmp
         assert r_cfg.json()["firebase_enabled"] is True
         assert r_cfg.json()["firebase_ready"] is True
         assert r_cfg.json()["auth_backend"] == "firebase"
-        assert "AIzaMockFirebaseKey123" not in r_cfg.text
+        assert "_mock_fb_unit_fixture" not in r_cfg.text
 
         fb_email = f"fb.user.{uuid.uuid4().hex[:8]}@mitvtu.edu.in"
         synced_users = []
@@ -557,3 +567,326 @@ def test_database_url_normalization_health_and_spa_routing(tmp_path):
     finally:
         settings.FRONTEND_DIST_DIR = orig_dist
         settings.SERVE_FRONTEND_DIST = orig_serve
+
+
+def test_vercel_services_config_and_runtime_settings(monkeypatch):
+    import importlib
+    root = Path(__file__).resolve().parents[2]
+    cfg_path = root / "vercel.json"
+    assert cfg_path.is_file()
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    # Disallowed top-level keys in Vercel Services mode must stay inside services.*
+    for forbidden_top in ("functions", "installCommand", "buildCommand", "devCommand", "ignoreCommand", "outputDirectory", "framework"):
+        assert forbidden_top not in data
+
+    assert "app" in data["services"] and "frontend" in data["services"]
+    assert data["services"]["app"]["framework"] == "fastapi"
+    assert (root / data["services"]["app"]["root"] / data["services"]["app"]["entrypoint"]).is_file()
+    assert data["services"]["frontend"]["root"] == "frontend"
+    assert data["services"]["frontend"]["framework"] == "vite"
+
+    # Public rewrites: specific API/health paths before catch-all /(.*)
+    rewrites = data["rewrites"]
+    assert rewrites[-1]["source"] == "/(.*)"
+    assert rewrites[-1]["destination"]["service"] == "frontend"
+    assert any(r["source"] == "/api/(.*)" and r["destination"]["service"] == "app" for r in rewrites[:-1])
+
+    # Root entrypoint main:app matches backend.main:app
+    root_main = importlib.import_module("main")
+    from backend.main import app as backend_app
+    assert root_main.app is backend_app
+
+    # Vercel runtime defaults to writable /tmp paths and adds VERCEL_URL to CORS
+    for k in ("DATA_DIR", "UPLOAD_DIR", "OUTPUT_DIR", "MODEL_DIR", "DATABASE_URL", "USE_SQLITE_DEV_FALLBACK"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_URL", "cadastral-preview.vercel.app")
+    v_cfg = Settings(_env_file=None)
+    assert v_cfg.DATA_DIR == "/tmp/cadastral_data"
+    assert v_cfg.UPLOAD_DIR == "/tmp/cadastral_data/uploads"
+    assert v_cfg.SERVE_FRONTEND_DIST is False
+    assert v_cfg.effective_database_url == "sqlite:////tmp/cadastral_data/dev.db"
+    assert "https://cadastral-preview.vercel.app" in v_cfg.cors_origin_list
+
+    # Explicit PostgreSQL DATABASE_URL overrides default Vercel SQLite fallback
+    v_pg = Settings(_env_file=None, DATABASE_URL="postgres://u:p@db.neon.tech:5432/neondb")
+    assert v_pg.effective_database_url == "postgresql+psycopg://u:p@db.neon.tech:5432/neondb"
+
+    # lazy_loader stub fallback safely handles missing .pyi files
+    import lazy_loader
+    import skimage.feature as sf
+    from core_pipeline._compat import install_lazy_loader_stub_fallback
+    install_lazy_loader_stub_fallback()
+    import os
+
+    orig_exists = os.path.exists
+    monkeypatch.setattr("os.path.exists", lambda p: False if str(p).endswith(".pyi") else orig_exists(p))
+    getattr_fn, _, submods = lazy_loader.attach_stub("skimage.feature", sf.__file__)
+    assert "texture" in submods
+    assert callable(getattr_fn)
+    assert callable(getattr_fn("graycomatrix"))
+
+
+def test_nvidia_nim_validation_and_analyze_endpoint(monkeypatch):
+    from backend.main import app
+
+    monkeypatch.setattr(settings, "NVIDIA_API_KEY", "")
+    assert isvc.validate_nvidia_config(live=False)["status"] == "optional_not_configured"
+
+    monkeypatch.setattr(settings, "NVIDIA_API_KEY", "wrong-prefix-123456")
+    bad_fmt = isvc.validate_nvidia_config(live=False)
+    assert bad_fmt["valid"] is False
+    assert bad_fmt["status"] == "invalid_format"
+
+    fake_nv_key = "nvapi-" + "unit_test_dummy"
+    monkeypatch.setattr(settings, "NVIDIA_API_KEY", fake_nv_key)
+    cfg = isvc.validate_nvidia_config(live=False)
+    assert cfg["configured"] is True
+    assert cfg["masked_key"] == "••••••••••••"
+    assert fake_nv_key not in json.dumps(cfg)
+
+    with TestClient(app) as client:
+        headers = _login_headers(client)
+
+        monkeypatch.setattr(settings, "NVIDIA_API_KEY", "")
+        r_unconf = client.post("/api/integrations/nvidia/analyze", json={"prompt": "Hello"}, headers=headers)
+        assert r_unconf.status_code == 503
+
+        monkeypatch.setattr(settings, "NVIDIA_API_KEY", fake_nv_key)
+        mock_ok = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "model": "meta/llama-3.1-8b-instruct",
+                "choices": [{"message": {"content": "Advisory boundary checklist verified."}}],
+                "usage": {"total_tokens": 24},
+            },
+        )
+        mock_client = MagicMock()
+        mock_client.post = AsyncMock(return_value=mock_ok)
+
+        with patch.object(isvc, "get_async_http_client", return_value=mock_client):
+            r_ok = client.post(
+                "/api/integrations/nvidia/analyze",
+                json={"prompt": "Verify occlusion guidance"},
+                headers=headers,
+            )
+            assert r_ok.status_code == 200
+            assert "Advisory boundary checklist" in r_ok.json()["reply"]
+            assert fake_nv_key not in r_ok.text
+
+
+def test_google_places_location_validation_and_endpoints(monkeypatch):
+    from backend.main import app
+
+    monkeypatch.setattr(settings, "GEOAPIFY_API_KEY", "")
+    monkeypatch.setattr(settings, "GOOGLE_MAPS_API_KEY", "")
+    assert isvc.validate_google_maps_config(live=False)["status"] == "optional_not_configured"
+
+    monkeypatch.setattr(settings, "GOOGLE_MAPS_API_KEY", "not-google-key-1234")
+    bad_fmt = isvc.validate_google_maps_config(live=False)
+    assert bad_fmt["valid"] is False
+    assert bad_fmt["status"] == "invalid_format"
+
+    fake_gm_key = "AIza" + "_unit_test_dummy"
+    monkeypatch.setattr(settings, "GOOGLE_MAPS_API_KEY", fake_gm_key)
+    cfg = isvc.validate_google_maps_config(live=False)
+    assert cfg["configured"] is True
+    assert cfg["masked_key"] == "••••••••••••"
+    assert fake_gm_key not in json.dumps(cfg)
+
+    with TestClient(app) as client:
+        headers = _login_headers(client)
+
+        monkeypatch.setattr(settings, "GOOGLE_MAPS_API_KEY", "")
+        r_unconf = client.get("/api/location/search?q=Mysuru", headers=headers)
+        assert r_unconf.status_code == 200
+        assert r_unconf.json()["configured"] is False
+
+        monkeypatch.setattr(settings, "GOOGLE_MAPS_API_KEY", fake_gm_key)
+        isvc._GOOGLE_NEARBY_CACHE.clear()
+
+        mock_search_resp = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "places": [
+                    {
+                        "displayName": {"text": "Mysuru Palace"},
+                        "formattedAddress": "Agrahara, Mysuru, Karnataka",
+                        "primaryTypeDisplayName": {"text": "Historical Place"},
+                        "location": {"latitude": 12.305163, "longitude": 76.655175},
+                    }
+                ]
+            },
+        )
+        mock_nearby_resp = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "places": [
+                    {
+                        "displayName": {"text": "City Bus Station"},
+                        "shortFormattedAddress": "SH 88, Agrahara, Mysuru",
+                        "primaryTypeDisplayName": {"text": "Transit Station"},
+                        "location": {"latitude": 12.3085, "longitude": 76.6538},
+                    }
+                ]
+            },
+        )
+        mock_client = MagicMock()
+        mock_client.post = AsyncMock(side_effect=[mock_search_resp, mock_nearby_resp])
+
+        with patch.object(isvc, "get_async_http_client", return_value=mock_client):
+            r_s = client.get("/api/location/search?q=Mysuru", headers=headers)
+            assert r_s.status_code == 200
+            assert r_s.json()["results"][0]["name"] == "Mysuru Palace"
+            assert fake_gm_key not in r_s.text
+
+            r_n = client.get("/api/location/nearby?lat=12.3051&lon=76.6553&radius_m=400", headers=headers)
+            assert r_n.status_code == 200
+            assert r_n.json()["count"] == 1
+            assert r_n.json()["area_label"] == "Agrahara, Mysuru"
+            assert fake_gm_key not in r_n.text
+
+        # Google Maps JS SDK bootstrap config (authenticated only, never in static frontend source)
+        monkeypatch.setattr(settings, "GOOGLE_MAPS_JS_API_KEY", "")
+        r_js_unconf = client.get("/api/location/maps-js-config", headers=headers)
+        assert r_js_unconf.status_code == 200
+        assert r_js_unconf.json()["enabled"] is False
+        assert r_js_unconf.json()["script_url"] is None
+
+        r_js_unauth = client.get("/api/location/maps-js-config")
+        assert r_js_unauth.status_code == 401
+
+        fake_js_key = "AIza" + "_js_unit_test_dummy"
+        monkeypatch.setattr(settings, "GOOGLE_MAPS_JS_API_KEY", fake_js_key)
+        r_js_ok = client.get("/api/location/maps-js-config", headers=headers)
+        assert r_js_ok.status_code == 200
+        assert r_js_ok.json()["enabled"] is True
+        assert r_js_ok.json()["libraries"] == ["places"]
+        assert r_js_ok.json()["script_url"] == "/api/location/maps-js-sdk"
+        assert fake_js_key not in r_js_ok.text
+
+        r_sdk_unauth = client.get("/api/location/maps-js-sdk")
+        assert r_sdk_unauth.status_code == 401
+
+        mock_sdk_resp = MagicMock(status_code=200, text="window.google={maps:{}};initMap();")
+        mock_sdk_client = MagicMock()
+        mock_sdk_client.get = AsyncMock(return_value=mock_sdk_resp)
+        with patch.object(isvc, "get_async_http_client", return_value=mock_sdk_client):
+            r_sdk_ok = client.get("/api/location/maps-js-sdk", headers=headers)
+            assert r_sdk_ok.status_code == 200
+            assert "application/javascript" in r_sdk_ok.headers["content-type"]
+            assert fake_js_key not in r_sdk_ok.text
+
+        # Verify exception secret redaction scrubs query credentials and secret tokens
+        leaked_err = f"ConnectError for https://api.geoapify.com/v1/geocode?apiKey={fake_js_key}&token={fake_gm_key}"
+        redacted = isvc._redact_secrets(leaked_err)
+        assert fake_js_key not in redacted
+        assert fake_gm_key not in redacted
+        assert "[REDACTED]" in redacted
+
+
+def test_geoapify_geocoding_reverse_places_and_ip_locate(monkeypatch):
+    from backend.main import app
+
+    monkeypatch.setattr(settings, "GOOGLE_MAPS_API_KEY", "")
+    monkeypatch.setattr(settings, "GEOAPIFY_API_KEY", "")
+    assert isvc.validate_geoapify_config(live=False)["status"] == "optional_not_configured"
+
+    fake_ga_key = "geoapify_unit_test_dummy_hex"
+    monkeypatch.setattr(settings, "GEOAPIFY_API_KEY", fake_ga_key)
+    cfg = isvc.validate_geoapify_config(live=False)
+    assert cfg["configured"] is True
+    assert cfg["masked_key"] == "••••••••••••"
+    assert fake_ga_key not in json.dumps(cfg)
+
+    with TestClient(app) as client:
+        headers = _login_headers(client)
+        isvc._GOOGLE_NEARBY_CACHE.clear()
+
+        mock_search = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "results": [
+                    {
+                        "formatted": "38 Upper Montagu Street, London, W1H 1LJ, United Kingdom",
+                        "name": "38 Upper Montagu Street",
+                        "result_type": "building",
+                        "lat": 51.52016,
+                        "lon": -0.16031,
+                    }
+                ]
+            },
+        )
+        mock_reverse = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "results": [
+                    {
+                        "formatted": "Mysore Palace, Vani Vilas, Mysuru",
+                        "suburb": "Vani Vilas",
+                        "city": "Mysuru",
+                        "state": "Karnataka",
+                        "country": "India",
+                    }
+                ]
+            },
+        )
+        mock_places = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "features": [
+                    {
+                        "properties": {
+                            "name": "Central Library",
+                            "formatted": "Central Library, Mysuru",
+                            "categories": ["education.library"],
+                        },
+                        "geometry": {"type": "Point", "coordinates": [76.655, 12.306]},
+                    }
+                ]
+            },
+        )
+        mock_ip = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "city": {"name": "Mysuru"},
+                "state": {"name": "Karnataka"},
+                "country": {"name": "India"},
+                "location": {"latitude": 12.2958, "longitude": 76.6394},
+            },
+        )
+
+        async def dispatch_get(url, **kwargs):
+            if "geocode/search" in url:
+                return mock_search
+            if "geocode/reverse" in url:
+                return mock_reverse
+            if "v2/places" in url:
+                return mock_places
+            return mock_ip
+
+        mock_client = MagicMock()
+        mock_client.get = AsyncMock(side_effect=dispatch_get)
+
+        with patch.object(isvc, "get_async_http_client", return_value=mock_client):
+            r_s = client.get("/api/location/search?q=Upper+Montagu+Street", headers=headers)
+            assert r_s.status_code == 200
+            assert r_s.json()["results"][0]["lat"] == pytest.approx(51.52016)
+            assert fake_ga_key not in r_s.text
+
+            r_rev = client.get("/api/location/reverse?lat=12.3051&lon=76.6553", headers=headers)
+            assert r_rev.status_code == 200
+            assert r_rev.json()["label"] == "Vani Vilas, Mysuru"
+            assert fake_ga_key not in r_rev.text
+
+            r_near = client.get("/api/location/nearby?lat=12.3051&lon=76.6553&radius_m=450", headers=headers)
+            assert r_near.status_code == 200
+            assert r_near.json()["count"] == 1
+            assert r_near.json()["area_label"] == "Vani Vilas, Mysuru"
+            assert fake_ga_key not in r_near.text
+
+            r_ip = client.get("/api/location/ip-locate", headers={**headers, "X-Forwarded-For": "49.205.0.1"})
+            assert r_ip.status_code == 200
+            assert r_ip.json()["label"] == "Mysuru, Karnataka"
+            assert fake_ga_key not in r_ip.text

@@ -63,7 +63,7 @@ export const Dashboard: React.FC<Props> = ({
       const syn = await api.loadSynthetic(proj.id, 42);
       const byKind: Record<string, number> = {};
       for (const d of syn.datasets) byKind[d.dataset_kind] = d.id;
-      await api.startRun(proj.id, {
+      const started = await api.startRun(proj.id, {
         orthophoto_dataset_id: byKind.orthophoto,
         legacy_dataset_id: byKind.legacy_cadastral,
         dsm_dataset_id: byKind.dsm,
@@ -73,7 +73,11 @@ export const Dashboard: React.FC<Props> = ({
       await onRefreshProjects();
       onSelectProject(proj);
       await load();
-      setMsg("Synthetic test bundle (SYNTHETIC_TEST_ONLY) loaded and pipeline job queued! Open Pipeline or Map Workspace.");
+      setMsg(
+        started?.status === "completed"
+          ? "Synthetic test bundle (SYNTHETIC_TEST_ONLY) completed! Open Map Workspace or Pipeline Runner."
+          : "Synthetic test bundle (SYNTHETIC_TEST_ONLY) loaded and pipeline job queued! Open Pipeline or Map Workspace."
+      );
     } catch (e: any) {
       setMsg(`Error: ${e.message}`);
     } finally {

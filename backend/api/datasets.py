@@ -3,21 +3,24 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from core_pipeline.alignment import georeference_raster_with_gcps
-from scripts.generate_synthetic_data import generate_synthetic_bundle
-
 from ..db.database import get_db
-from ..db.models import GCP, Dataset, User
+from ..db.models import Dataset, User
 from ..services.auth_service import get_current_user, get_user_from_token, verify_project_access
-from ..services.storage_service import inspect_uploaded_dataset, render_raster_png_bytes, save_uploaded_file
-from ..settings import settings
+from ..services.storage_service import render_raster_png_bytes, save_uploaded_file
+from ..services.workflow_service import (
+    WorkflowError,
+    apply_dataset_gcps,
+    attach_synthetic_bundle,
+    register_dataset_from_path,
+    serialize_dataset,
+)
 
 router = APIRouter(tags=["datasets"])
 
@@ -37,27 +40,7 @@ class GeoreferenceRequest(BaseModel):
     gcps: List[GCPItem]
 
 
-def _serialize_dataset(d: Dataset) -> Dict[str, Any]:
-    return {
-        "id": d.id,
-        "project_id": d.project_id,
-        "name": d.name,
-        "dataset_kind": d.dataset_kind,
-        "dataset_tag": d.dataset_tag,
-        "file_path": d.file_path,
-        "file_format": d.file_format,
-        "crs": d.crs,
-        "georeferenced": d.georeferenced,
-        "georeferencing_required": d.georeferencing_required,
-        "width_px": d.width_px,
-        "height_px": d.height_px,
-        "bands": d.bands,
-        "resolution_m": d.resolution_m,
-        "feature_count": d.feature_count,
-        "quality_metrics_json": d.quality_metrics_json,
-        "metadata_json": d.metadata_json,
-        "created_at": d.created_at.isoformat(),
-    }
+_serialize_dataset = serialize_dataset
 
 
 @router.get("/api/projects/{project_id}/datasets")
@@ -86,30 +69,19 @@ async def upload_dataset(
         raise HTTPException(status_code=400, detail="Invalid dataset_kind.")
 
     saved_path = await save_uploaded_file(file, project_id, dataset_kind)
-    meta = await run_in_threadpool(inspect_uploaded_dataset, saved_path, dataset_kind, project.target_crs)
-
-    effective_tag = "SYNTHETIC_TEST_ONLY" if meta["dataset_tag"] == "SYNTHETIC_TEST_ONLY" else dataset_tag
-    ds = Dataset(
-        project_id=project_id,
-        name=name or (file.filename or saved_path.name),
-        dataset_kind=dataset_kind,
-        dataset_tag=effective_tag,
-        file_path=str(saved_path),
-        file_format=meta["file_format"],
-        crs=meta["crs"],
-        georeferenced=meta["georeferenced"],
-        georeferencing_required=meta["georeferencing_required"],
-        width_px=meta["width_px"],
-        height_px=meta["height_px"],
-        bands=meta["bands"],
-        resolution_m=meta["resolution_m"],
-        feature_count=meta["feature_count"],
-        quality_metrics_json=meta["quality_metrics_json"],
-        metadata_json=meta["metadata_json"],
-    )
-    db.add(ds)
-    db.commit()
-    db.refresh(ds)
+    try:
+        ds = await run_in_threadpool(
+            register_dataset_from_path,
+            db,
+            project_id=project_id,
+            dataset_kind=dataset_kind,
+            file_path=saved_path,
+            target_crs=project.target_crs,
+            name=name or (file.filename or saved_path.name),
+            dataset_tag=dataset_tag,
+        )
+    except WorkflowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
     return _serialize_dataset(ds)
 
 
@@ -164,66 +136,15 @@ def georeference_dataset(
         raise HTTPException(status_code=404, detail="Dataset not found.")
     verify_project_access(ds.project_id, current_user, db)
 
-    if len([g for g in req.gcps if not g.is_checkpoint]) < 3:
-        raise HTTPException(status_code=400, detail="Provide at least 3 non-checkpoint GCPs.")
-
-    src_path = Path(ds.file_path)
-    out_tif = src_path.parent / f"{src_path.stem}_georef.tif"
     try:
-        res = georeference_raster_with_gcps(
-            input_raster_path=src_path,
-            output_raster_path=out_tif,
-            gcps=[g.model_dump() for g in req.gcps],
+        return apply_dataset_gcps(
+            db,
+            ds=ds,
             target_crs=req.target_crs,
+            gcps_data=[g.model_dump() for g in req.gcps],
         )
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Georeferencing failed: {exc}")
-
-    # Persist GCPs and residuals
-    db.query(GCP).filter(GCP.dataset_id == dataset_id).delete()
-    res_map = {r["id"]: r["error_m"] for r in res.residuals}
-    for g in req.gcps:
-        db.add(
-            GCP(
-                dataset_id=dataset_id,
-                label=g.label,
-                pixel_x=g.pixel_x,
-                pixel_y=g.pixel_y,
-                world_x=g.world_x,
-                world_y=g.world_y,
-                world_z=g.world_z,
-                crs=req.target_crs,
-                is_checkpoint=g.is_checkpoint,
-                residual_m=res_map.get(g.label),
-            )
-        )
-
-    meta = inspect_uploaded_dataset(Path(res.output_raster_path), ds.dataset_kind, req.target_crs)
-    ds.file_path = res.output_raster_path
-    ds.file_format = "tif"
-    ds.crs = meta["crs"]
-    ds.georeferenced = meta["georeferenced"]
-    ds.georeferencing_required = meta["georeferencing_required"]
-    ds.resolution_m = meta["resolution_m"]
-    ds.metadata_json = {
-        **(meta["metadata_json"] or {}),
-        "gcp_rmse_m": res.gcp_rmse_m,
-        "checkpoint_rmse_xy_m": res.checkpoint_rmse_xy_m,
-    }
-    db.commit()
-    db.refresh(ds)
-
-    return {
-        "dataset": _serialize_dataset(ds),
-        "georeference_result": {
-            "gcp_rmse_m": res.gcp_rmse_m,
-            "checkpoint_rmse_x_m": res.checkpoint_rmse_x_m,
-            "checkpoint_rmse_y_m": res.checkpoint_rmse_y_m,
-            "checkpoint_rmse_xy_m": res.checkpoint_rmse_xy_m,
-            "residuals": res.residuals,
-            "affine_transform": res.affine_transform,
-        },
-    }
+    except WorkflowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
 @router.post("/api/projects/{project_id}/load-synthetic")
@@ -235,39 +156,7 @@ def load_synthetic_dataset(
 ):
     """Generate and attach a SYNTHETIC_TEST_ONLY test package to a project."""
     project = verify_project_access(project_id, current_user, db)
-    synth_dir = Path(settings.UPLOAD_DIR) / f"project_{project_id}" / "synthetic_test_bundle"
-    manifest = generate_synthetic_bundle(synth_dir, seed=seed)
-
-    created = []
-    for name, kind, fpath in [
-        ("Synthetic Urban Orthophoto (SYNTHETIC_TEST_ONLY)", "orthophoto", manifest["orthophoto"]),
-        ("Synthetic DSM (SYNTHETIC_TEST_ONLY)", "dsm", manifest["dsm"]),
-        ("Synthetic Shifted Legacy Cadastral (SYNTHETIC_TEST_ONLY)", "legacy_cadastral", manifest["legacy_geojson"]),
-        ("Synthetic Ground Truth Polygons (SYNTHETIC_TEST_ONLY)", "ground_truth", manifest["ground_truth_geojson"]),
-    ]:
-        p = Path(fpath)
-        meta = inspect_uploaded_dataset(p, kind, project.target_crs)
-        ds = Dataset(
-            project_id=project_id,
-            name=name,
-            dataset_kind=kind,
-            dataset_tag="SYNTHETIC_TEST_ONLY",
-            file_path=str(p),
-            file_format=meta["file_format"],
-            crs=meta["crs"],
-            georeferenced=meta["georeferenced"],
-            georeferencing_required=meta["georeferencing_required"],
-            width_px=meta["width_px"],
-            height_px=meta["height_px"],
-            bands=meta["bands"],
-            resolution_m=meta["resolution_m"],
-            feature_count=meta["feature_count"],
-            quality_metrics_json=meta["quality_metrics_json"],
-            metadata_json=meta["metadata_json"],
-        )
-        db.add(ds)
-        db.commit()
-        db.refresh(ds)
-        created.append(_serialize_dataset(ds))
-
-    return {"dataset_tag": "SYNTHETIC_TEST_ONLY", "datasets": created, "manifest": manifest}
+    try:
+        return attach_synthetic_bundle(db, project=project, seed=seed)
+    except WorkflowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)

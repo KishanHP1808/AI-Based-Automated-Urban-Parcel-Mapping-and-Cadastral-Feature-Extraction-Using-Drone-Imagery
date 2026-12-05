@@ -35,6 +35,13 @@ export const Settings: React.FC<{ user: any; onLogout: () => void }> = ({ user, 
   const [hfResult, setHfResult] = useState<string | null>(null);
   const [hfErr, setHfErr] = useState<string | null>(null);
 
+  const [nvPrompt, setNvPrompt] = useState(
+    "Summarize best practices for verifying occluded urban parcel boundaries after drone orthophoto extraction."
+  );
+  const [nvBusy, setNvBusy] = useState(false);
+  const [nvReply, setNvReply] = useState<string | null>(null);
+  const [nvErr, setNvErr] = useState<string | null>(null);
+
   const [historyData, setHistoryData] = useState<any>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyErr, setHistoryErr] = useState<string | null>(null);
@@ -128,6 +135,21 @@ export const Settings: React.FC<{ user: any; onLogout: () => void }> = ({ user, 
       setHfErr(ex?.message || "Model download failed.");
     } finally {
       setHfBusy(false);
+    }
+  };
+
+  const handleAskNvidia = async () => {
+    if (!nvPrompt.trim()) return;
+    setNvBusy(true);
+    setNvErr(null);
+    setNvReply(null);
+    try {
+      const res = await api.analyzeWithNvidia({ prompt: nvPrompt.trim() });
+      setNvReply(`[${res.model}] ${res.reply}`);
+    } catch (ex: any) {
+      setNvErr(ex?.message || "NVIDIA NIM request failed.");
+    } finally {
+      setNvBusy(false);
     }
   };
 
@@ -454,6 +476,38 @@ export const Settings: React.FC<{ user: any; onLogout: () => void }> = ({ user, 
           )}
           {hfErr && (
             <div className="rounded-lg bg-red-950/50 border border-red-500/40 p-2 text-red-200">{hfErr}</div>
+          )}
+        </div>
+
+        {/* Optional NVIDIA NIM Advisory Assistant */}
+        <div className="border-t border-[#E9E2D3]/12 pt-4 space-y-2.5">
+          <div className="font-semibold text-[#F3EFE6]">
+            Optional: NVIDIA NIM Advisory Cadastral Assistant (Server-Side Key)
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              value={nvPrompt}
+              onChange={(e) => setNvPrompt(e.target.value)}
+              placeholder="Ask NVIDIA NIM an advisory GIS / cadastral question..."
+              className="geo-input flex-1 rounded-lg px-2.5 py-1.5 text-xs"
+            />
+            <button
+              type="button"
+              onClick={handleAskNvidia}
+              disabled={nvBusy}
+              className="geo-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold shrink-0"
+            >
+              <Cpu className="h-3.5 w-3.5 text-[#C49BFF]" />
+              {nvBusy ? "Querying NIM..." : "Ask NVIDIA NIM"}
+            </button>
+          </div>
+          {nvReply && (
+            <div className="geo-inset rounded-lg p-3 text-xs text-[#E9E2D3] whitespace-pre-wrap leading-relaxed">
+              {nvReply}
+            </div>
+          )}
+          {nvErr && (
+            <div className="rounded-lg bg-red-950/50 border border-red-500/40 p-2 text-red-200">{nvErr}</div>
           )}
         </div>
       </div>

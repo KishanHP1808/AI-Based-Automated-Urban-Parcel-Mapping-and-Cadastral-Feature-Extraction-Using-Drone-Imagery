@@ -2,18 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from pyproj import Transformer
-from shapely import make_valid
-from shapely.geometry import LineString, MultiPolygon, Polygon, shape
-from shapely.ops import split as shapely_split, unary_union
 from sqlalchemy.orm import Session
-
-from core_pipeline.config import BoundaryState, reproject_geometry
 
 from ..db.database import get_db
 from ..db.models import (
@@ -21,15 +14,18 @@ from ..db.models import (
     Dataset,
     EditHistory,
     MismatchError,
-    ParcelFinal,
     ProcessingRun,
-    Project,
     User,
-    db_to_geom,
-    geom_to_db,
 )
 from ..services.auth_service import get_current_user, verify_project_access
 from ..services.pipeline_service import build_leaflet_geojson_bundle
+from ..services.workflow_service import (
+    WorkflowError,
+    apply_parcel_hitl_update,
+    merge_parcels_by_codes,
+    split_parcel_by_cut_line,
+    undo_parcel_hitl_edit,
+)
 from ..settings import settings
 
 router = APIRouter(tags=["map-and-hitl"])
@@ -217,75 +213,22 @@ def update_parcel_hitl(
 ):
     """Apply HITL geometry/state/notes edits and log full EditHistory."""
     _, _, src_crs = _get_run_and_crs(run_id, current_user, db)
-    parcel = (
-        db.query(ParcelFinal)
-        .filter(ParcelFinal.run_id == run_id, ParcelFinal.parcel_code == parcel_code)
-        .first()
-    )
-    if not parcel:
-        raise HTTPException(status_code=404, detail=f"Parcel {parcel_code} not found.")
-
-    orig_geom = db_to_geom(parcel.geom)
-    prev_state = parcel.boundary_state
-    updated_geom = orig_geom
-
-    if req.geometry_wgs84 is not None:
-        try:
-            wgs_geom = make_valid(shape(req.geometry_wgs84))
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid GeoJSON geometry: {exc}")
-        to_proj = Transformer.from_crs("EPSG:4326", src_crs, always_xy=True)
-        proj_geom = reproject_geometry(wgs_geom, to_proj)
-        if isinstance(proj_geom, MultiPolygon):
-            proj_geom = max(proj_geom.geoms, key=lambda g: g.area)
-        if not isinstance(proj_geom, Polygon) or not proj_geom.is_valid:
-            raise HTTPException(status_code=400, detail="Edited geometry is not a valid Polygon.")
-        updated_geom = proj_geom
-        parcel.geom = geom_to_db(updated_geom)
-        parcel.area_sqm = round(float(updated_geom.area), 3)
-        parcel.perimeter_m = round(float(updated_geom.length), 3)
-
-    if req.boundary_state is not None:
-        valid_states = {s.value for s in BoundaryState}
-        if req.boundary_state not in valid_states:
-            raise HTTPException(status_code=400, detail=f"Invalid boundary_state. Must be one of {sorted(valid_states)}")
-        parcel.boundary_state = req.boundary_state
-        if req.boundary_state == BoundaryState.MANUALLY_VERIFIED.value:
-            parcel.verified_by = current_user.id
-            parcel.verified_at = datetime.now(timezone.utc)
-            parcel.requires_field_verification = False
-
-    if req.requires_field_verification is not None:
-        parcel.requires_field_verification = req.requires_field_verification
-    if req.is_occluded is not None:
-        parcel.is_occluded = req.is_occluded
-    if req.notes is not None:
-        parcel.notes = req.notes
-
-    db.add(
-        EditHistory(
+    try:
+        return apply_parcel_hitl_update(
+            db,
             run_id=run_id,
             parcel_code=parcel_code,
-            editor_id=current_user.id,
-            action=req.action,
-            previous_state=prev_state,
-            new_state=parcel.boundary_state,
+            src_crs=src_crs,
+            editor=current_user,
+            geometry_wgs84=req.geometry_wgs84,
+            boundary_state=req.boundary_state,
+            requires_field_verification=req.requires_field_verification,
+            is_occluded=req.is_occluded,
             notes=req.notes,
-            original_geom=geom_to_db(orig_geom),
-            updated_geom=geom_to_db(updated_geom),
+            action=req.action,
         )
-    )
-    db.commit()
-    db.refresh(parcel)
-
-    return {
-        "parcel_code": parcel.parcel_code,
-        "boundary_state": parcel.boundary_state,
-        "area_sqm": parcel.area_sqm,
-        "perimeter_m": parcel.perimeter_m,
-        "requires_field_verification": parcel.requires_field_verification,
-        "notes": parcel.notes,
-    }
+    except WorkflowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
 @router.post("/api/runs/{run_id}/parcels/{parcel_code}/undo")
@@ -296,47 +239,10 @@ def undo_last_parcel_edit(
     db: Session = Depends(get_db),
 ):
     _get_run_and_crs(run_id, current_user, db)
-    last_edit = (
-        db.query(EditHistory)
-        .filter(EditHistory.run_id == run_id, EditHistory.parcel_code == parcel_code)
-        .order_by(EditHistory.id.desc())
-        .first()
-    )
-    if not last_edit:
-        raise HTTPException(status_code=404, detail="No edit history available to undo.")
-    parcel = (
-        db.query(ParcelFinal)
-        .filter(ParcelFinal.run_id == run_id, ParcelFinal.parcel_code == parcel_code)
-        .first()
-    )
-    if not parcel:
-        raise HTTPException(status_code=404, detail="Parcel not found.")
-
-    curr_geom = db_to_geom(parcel.geom)
-    curr_state = parcel.boundary_state
-    if last_edit.original_geom is not None:
-        restored = db_to_geom(last_edit.original_geom)
-        parcel.geom = geom_to_db(restored)
-        parcel.area_sqm = round(float(restored.area), 3)
-        parcel.perimeter_m = round(float(restored.length), 3)
-    if last_edit.previous_state:
-        parcel.boundary_state = last_edit.previous_state
-
-    db.add(
-        EditHistory(
-            run_id=run_id,
-            parcel_code=parcel_code,
-            editor_id=current_user.id,
-            action="undo",
-            previous_state=curr_state,
-            new_state=parcel.boundary_state,
-            notes=f"Reverted edit #{last_edit.id}",
-            original_geom=geom_to_db(curr_geom),
-            updated_geom=last_edit.original_geom,
-        )
-    )
-    db.commit()
-    return {"undone": True, "parcel_code": parcel_code, "boundary_state": parcel.boundary_state}
+    try:
+        return undo_parcel_hitl_edit(db, run_id=run_id, parcel_code=parcel_code, editor=current_user)
+    except WorkflowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
 @router.post("/api/runs/{run_id}/parcels/split")
@@ -347,77 +253,17 @@ def split_parcel(
     db: Session = Depends(get_db),
 ):
     _, _, src_crs = _get_run_and_crs(run_id, current_user, db)
-    parcel = (
-        db.query(ParcelFinal)
-        .filter(ParcelFinal.run_id == run_id, ParcelFinal.parcel_code == req.parcel_code)
-        .first()
-    )
-    if not parcel:
-        raise HTTPException(status_code=404, detail="Parcel not found.")
-
-    to_proj = Transformer.from_crs("EPSG:4326", src_crs, always_xy=True)
     try:
-        cut_line = reproject_geometry(shape(req.cut_line_wgs84), to_proj)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid cut_line_wgs84 GeoJSON: {exc}")
-    if not isinstance(cut_line, LineString):
-        raise HTTPException(status_code=400, detail="cut_line_wgs84 must be a LineString.")
-
-    poly = db_to_geom(parcel.geom)
-    pieces = list(shapely_split(poly, cut_line).geoms)
-    polys = [g for g in pieces if isinstance(g, Polygon) and g.area > 1.0]
-    if len(polys) < 2:
-        raise HTTPException(status_code=400, detail="Cut line did not split the parcel into two valid polygons.")
-
-    # Keep part A on existing code, create unique part B suffix (-S2, -S3, ...)
-    existing_codes = {
-        row[0]
-        for row in db.query(ParcelFinal.parcel_code).filter(ParcelFinal.run_id == run_id).all()
-    }
-    split_idx = 2
-    while f"{parcel.parcel_code}-S{split_idx}" in existing_codes:
-        split_idx += 1
-    new_code = f"{parcel.parcel_code}-S{split_idx}"
-
-    orig_geom = poly
-    p_a, p_b = polys[0], polys[1]
-    parcel.geom = geom_to_db(p_a)
-    parcel.area_sqm = round(float(p_a.area), 3)
-    parcel.perimeter_m = round(float(p_a.length), 3)
-    parcel.boundary_state = BoundaryState.MANUALLY_VERIFIED.value
-    db.add(
-        ParcelFinal(
+        return split_parcel_by_cut_line(
+            db,
             run_id=run_id,
-            parcel_code=new_code,
-            block_code=parcel.block_code,
-            boundary_state=BoundaryState.MANUALLY_VERIFIED.value,
-            land_class=parcel.land_class,
-            area_sqm=round(float(p_b.area), 3),
-            perimeter_m=round(float(p_b.length), 3),
-            confidence_score=parcel.confidence_score,
-            requires_field_verification=False,
-            is_occluded=parcel.is_occluded,
-            notes=f"Split from {parcel.parcel_code}",
-            verified_by=current_user.id,
-            verified_at=datetime.now(timezone.utc),
-            geom=geom_to_db(p_b),
+            parcel_code=req.parcel_code,
+            src_crs=src_crs,
+            cut_line_wgs84=req.cut_line_wgs84,
+            editor=current_user,
         )
-    )
-    db.add(
-        EditHistory(
-            run_id=run_id,
-            parcel_code=parcel.parcel_code,
-            editor_id=current_user.id,
-            action="split",
-            previous_state=BoundaryState.AI_DETECTED.value,
-            new_state=BoundaryState.MANUALLY_VERIFIED.value,
-            notes=f"Split into {parcel.parcel_code} and {new_code}",
-            original_geom=geom_to_db(orig_geom),
-            updated_geom=geom_to_db(p_a),
-        )
-    )
-    db.commit()
-    return {"split": True, "parcels": [parcel.parcel_code, new_code]}
+    except WorkflowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
 @router.post("/api/runs/{run_id}/parcels/merge")
@@ -428,47 +274,13 @@ def merge_parcels(
     db: Session = Depends(get_db),
 ):
     _get_run_and_crs(run_id, current_user, db)
-    if len(req.parcel_codes) < 2:
-        raise HTTPException(status_code=400, detail="Select at least 2 parcels to merge.")
-
-    rows = (
-        db.query(ParcelFinal)
-        .filter(ParcelFinal.run_id == run_id, ParcelFinal.parcel_code.in_(req.parcel_codes))
-        .all()
-    )
-    if len(rows) < 2:
-        raise HTTPException(status_code=404, detail="Could not find all specified parcels.")
-
-    geoms = [db_to_geom(r.geom) for r in rows]
-    merged = make_valid(unary_union(geoms))
-    if isinstance(merged, MultiPolygon):
-        merged = max(merged.geoms, key=lambda g: g.area)
-    if not isinstance(merged, Polygon):
-        raise HTTPException(status_code=400, detail="Merged geometry did not form a contiguous Polygon.")
-
-    primary = rows[0]
-    orig_geom = db_to_geom(primary.geom)
-    primary.geom = geom_to_db(merged)
-    primary.area_sqm = round(float(merged.area), 3)
-    primary.perimeter_m = round(float(merged.length), 3)
-    primary.boundary_state = BoundaryState.MANUALLY_VERIFIED.value
-    primary.notes = req.notes or f"Merged {', '.join(req.parcel_codes)}"
-
-    for other in rows[1:]:
-        db.delete(other)
-
-    db.add(
-        EditHistory(
+    try:
+        return merge_parcels_by_codes(
+            db,
             run_id=run_id,
-            parcel_code=primary.parcel_code,
-            editor_id=current_user.id,
-            action="merge",
-            previous_state=BoundaryState.AI_DETECTED.value,
-            new_state=BoundaryState.MANUALLY_VERIFIED.value,
-            notes=primary.notes,
-            original_geom=geom_to_db(orig_geom),
-            updated_geom=geom_to_db(merged),
+            parcel_codes=req.parcel_codes,
+            editor=current_user,
+            notes=req.notes,
         )
-    )
-    db.commit()
-    return {"merged": True, "parcel_code": primary.parcel_code, "area_sqm": primary.area_sqm}
+    except WorkflowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)

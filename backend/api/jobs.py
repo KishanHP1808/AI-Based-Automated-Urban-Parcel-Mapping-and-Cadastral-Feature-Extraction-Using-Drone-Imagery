@@ -8,7 +8,6 @@ import cv2
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from rasterio.transform import Affine
 from shapely import make_valid
 from shapely.geometry import MultiPolygon, Polygon, mapping
 from pyproj import Transformer
@@ -22,7 +21,7 @@ from core_pipeline.vectorization import conditional_orthogonalize_polygon
 from ..db.database import get_db
 from ..db.models import Dataset, ProcessingRun, ProcessingStage, User
 from ..services.auth_service import get_current_user, verify_project_access
-from ..services.pipeline_service import launch_pipeline_job_async
+from ..services.pipeline_service import execute_pipeline_job_sync, launch_pipeline_job_async
 from ..settings import settings
 
 router = APIRouter(tags=["pipeline-jobs"])
@@ -148,7 +147,13 @@ def start_run(
     db.commit()
     db.refresh(run)
 
-    launch_pipeline_job_async(run.id)
+    if settings.is_vercel:
+        # Vercel serverless freezes background threads once the HTTP response returns
+        execute_pipeline_job_sync(run.id)
+        db.expire_all()
+        run = db.query(ProcessingRun).filter(ProcessingRun.id == run.id).first() or run
+    else:
+        launch_pipeline_job_async(run.id)
     return _serialize_run(run, include_stages=True)
 
 
@@ -186,7 +191,12 @@ def retry_run(
     db.commit()
     db.refresh(run)
 
-    launch_pipeline_job_async(run.id)
+    if settings.is_vercel:
+        execute_pipeline_job_sync(run.id)
+        db.expire_all()
+        run = db.query(ProcessingRun).filter(ProcessingRun.id == run.id).first() or run
+    else:
+        launch_pipeline_job_async(run.id)
     return _serialize_run(run, include_stages=True)
 
 

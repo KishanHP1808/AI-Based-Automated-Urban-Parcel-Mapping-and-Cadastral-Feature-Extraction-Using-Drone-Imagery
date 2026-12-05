@@ -14,9 +14,9 @@ from pyproj import CRS
 from rasterio.transform import Affine
 from scipy.spatial import cKDTree
 from shapely.affinity import affine_transform
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString
 
-from .config import BoundaryState, PipelineConfig
+from .config import BoundaryState, PipelineConfig, sanitize_gtiff_profile
 
 
 @dataclass
@@ -124,7 +124,7 @@ def georeference_raster_with_gcps(
     crs_obj = CRS.from_user_input(target_crs)
 
     with rasterio.open(input_raster_path) as src:
-        profile = src.profile.copy()
+        profile = sanitize_gtiff_profile(src.profile)
         profile.update(
             {
                 "driver": "GTiff",

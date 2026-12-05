@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Map as MapLibreMap, NavigationControl, StyleSpecification } from "maplibre-gl";
 import "./maplibreSetup";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Crosshair } from "lucide-react";
 import { LayerVisibility } from "./CadastralMap";
-import openFreeMapStyle from "./openfreemapLibertyStyle.json";
+import { GeoPointLocation, SurroundingsBundle, getInitialFastLocation } from "../utils/locationSurroundings";
 
 type OpenFreeMapStyleMode = "liberty" | "backup-json";
 
@@ -11,12 +11,16 @@ interface Props {
   mapBundle?: any;
   visibility?: LayerVisibility;
   selectedParcelCode?: string | null;
+  userLocation?: GeoPointLocation | null;
+  surroundings?: SurroundingsBundle | null;
+  showSurroundings?: boolean;
+  flyToLocationKey?: number;
+  onLocateMe?: () => void;
   onSelectParcel?: (parcelProps: any) => void;
 }
 
 const LIBERTY_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
-const DEFAULT_CENTER: [number, number] = [13.388, 52.517];
-const DEFAULT_ZOOM = 9.5;
+const DEFAULT_ZOOM = 16;
 
 const OVERLAY_SPECS: Array<{
   sourceId: string;
@@ -148,9 +152,114 @@ function syncOverlayLayers(
   }
 }
 
+function syncSurroundingsAndLocation(
+  map: MapLibreMap,
+  userLocation?: GeoPointLocation | null,
+  surroundings?: SurroundingsBundle | null,
+  showSurroundings = true
+) {
+  const layerIds = [
+    "local-surr-radius-line",
+    "local-surr-buildings-fill",
+    "local-surr-buildings-line",
+    "local-surr-green-fill",
+    "local-surr-roads-line",
+    "local-surr-landmarks",
+    "local-user-pulse",
+  ];
+  for (const id of layerIds) {
+    if (map.getLayer(id)) map.removeLayer(id);
+  }
+  if (map.getSource("local-surroundings")) map.removeSource("local-surroundings");
+  if (map.getSource("local-user-point")) map.removeSource("local-user-point");
+
+  if (showSurroundings && surroundings?.geojson?.features?.length) {
+    map.addSource("local-surroundings", { type: "geojson", data: surroundings.geojson as any });
+    map.addLayer({
+      id: "local-surr-radius-line",
+      type: "line",
+      source: "local-surroundings",
+      filter: ["==", ["get", "kind"], "survey_radius"],
+      paint: { "line-color": "#8B45F7", "line-width": 1.6, "line-dasharray": [4, 3] },
+    });
+    map.addLayer({
+      id: "local-surr-green-fill",
+      type: "fill",
+      source: "local-surroundings",
+      filter: ["==", ["get", "kind"], "green"],
+      paint: { "fill-color": "#10b981", "fill-opacity": 0.25 },
+    });
+    map.addLayer({
+      id: "local-surr-buildings-fill",
+      type: "fill",
+      source: "local-surroundings",
+      filter: ["==", ["get", "kind"], "building"],
+      paint: { "fill-color": "#8B45F7", "fill-opacity": 0.22 },
+    });
+    map.addLayer({
+      id: "local-surr-buildings-line",
+      type: "line",
+      source: "local-surroundings",
+      filter: ["==", ["get", "kind"], "building"],
+      paint: { "line-color": "#C49BFF", "line-width": 1.2 },
+    });
+    map.addLayer({
+      id: "local-surr-roads-line",
+      type: "line",
+      source: "local-surroundings",
+      filter: ["==", ["get", "kind"], "road"],
+      paint: { "line-color": "#f59e0b", "line-width": 2.2 },
+    });
+    map.addLayer({
+      id: "local-surr-landmarks",
+      type: "circle",
+      source: "local-surroundings",
+      filter: ["==", ["get", "kind"], "landmark"],
+      paint: {
+        "circle-radius": 5,
+        "circle-color": "#38bdf8",
+        "circle-stroke-width": 1.5,
+        "circle-stroke-color": "#ffffff",
+      },
+    });
+  }
+
+  if (userLocation) {
+    map.addSource("local-user-point", {
+      type: "geojson",
+      data: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: { label: userLocation.label || "Current Location" },
+            geometry: { type: "Point", coordinates: [userLocation.lon, userLocation.lat] },
+          },
+        ],
+      },
+    });
+    map.addLayer({
+      id: "local-user-pulse",
+      type: "circle",
+      source: "local-user-point",
+      paint: {
+        "circle-radius": 8,
+        "circle-color": "#8B45F7",
+        "circle-stroke-width": 2.5,
+        "circle-stroke-color": "#ffffff",
+      },
+    });
+  }
+}
+
 export const OpenFreeMapView: React.FC<Props> = ({
   mapBundle,
   visibility,
+  userLocation,
+  surroundings,
+  showSurroundings = true,
+  flyToLocationKey = 0,
+  onLocateMe,
   onSelectParcel,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -159,21 +268,30 @@ export const OpenFreeMapView: React.FC<Props> = ({
   const latestBundleRef = useRef(mapBundle);
   const latestVisRef = useRef(visibility);
   const latestSelectRef = useRef(onSelectParcel);
+  const latestUserLocRef = useRef(userLocation);
+  const latestSurrRef = useRef(surroundings);
+  const latestShowSurrRef = useRef(showSurroundings);
   latestBundleRef.current = mapBundle;
   latestVisRef.current = visibility;
   latestSelectRef.current = onSelectParcel;
+  latestUserLocRef.current = userLocation;
+  latestSurrRef.current = surroundings;
+  latestShowSurrRef.current = showSurroundings;
 
   const [styleMode, setStyleMode] = useState<OpenFreeMapStyleMode>("liberty");
-  const [pitch3d, setPitch3d] = useState(false);
+  const [pitch3d, setPitch3d] = useState(true);
   const [mapError, setMapError] = useState<string | null>(null);
 
   useEffect(() => {
     if (mapRef.current || !containerRef.current) return;
+    const initialLoc = latestUserLocRef.current || getInitialFastLocation();
     const map = new MapLibreMap({
       container: containerRef.current,
       style: LIBERTY_STYLE_URL,
-      center: DEFAULT_CENTER,
+      center: [initialLoc.lon, initialLoc.lat],
       zoom: DEFAULT_ZOOM,
+      pitch: 45,
+      bearing: -12,
     });
 
     map.addControl(new NavigationControl({ visualizePitch: true }), "top-left");
@@ -190,6 +308,12 @@ export const OpenFreeMapView: React.FC<Props> = ({
         latestBundleRef.current,
         latestVisRef.current,
         (props) => latestSelectRef.current?.(props)
+      );
+      syncSurroundingsAndLocation(
+        map,
+        latestUserLocRef.current,
+        latestSurrRef.current,
+        latestShowSurrRef.current
       );
     });
 
@@ -208,20 +332,36 @@ export const OpenFreeMapView: React.FC<Props> = ({
       didInitStyleRef.current = true;
       return;
     }
+    let cancelled = false;
     setMapError(null);
-    const targetStyle =
-      styleMode === "liberty"
-        ? LIBERTY_STYLE_URL
-        : (openFreeMapStyle as unknown as StyleSpecification);
-    map.setStyle(targetStyle);
-    map.once("style.load", () => {
-      syncOverlayLayers(
-        map,
-        latestBundleRef.current,
-        latestVisRef.current,
-        (props) => latestSelectRef.current?.(props)
-      );
+    const applyStyle = async () => {
+      const targetStyle =
+        styleMode === "liberty"
+          ? LIBERTY_STYLE_URL
+          : ((await import("./openfreemapLibertyStyle.json")).default as unknown as StyleSpecification);
+      if (cancelled || !mapRef.current) return;
+      map.setStyle(targetStyle);
+      map.once("style.load", () => {
+        syncOverlayLayers(
+          map,
+          latestBundleRef.current,
+          latestVisRef.current,
+          (props) => latestSelectRef.current?.(props)
+        );
+        syncSurroundingsAndLocation(
+          map,
+          latestUserLocRef.current,
+          latestSurrRef.current,
+          latestShowSurrRef.current
+        );
+      });
+    };
+    applyStyle().catch((e: any) => {
+      if (!cancelled) setMapError(`Could not switch style: ${e?.message || "unknown error"}`);
     });
+    return () => {
+      cancelled = true;
+    };
   }, [styleMode]);
 
   useEffect(() => {
@@ -233,7 +373,21 @@ export const OpenFreeMapView: React.FC<Props> = ({
       visibility,
       (props) => latestSelectRef.current?.(props)
     );
-  }, [mapBundle, visibility]);
+    syncSurroundingsAndLocation(map, userLocation, surroundings, showSurroundings);
+  }, [mapBundle, visibility, userLocation, surroundings, showSurroundings]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !userLocation) return;
+    if (!mapBundle?.wgs84_bounds || flyToLocationKey > 0) {
+      map.flyTo({
+        center: [userLocation.lon, userLocation.lat],
+        zoom: DEFAULT_ZOOM,
+        pitch: pitch3d ? 48 : 0,
+        duration: flyToLocationKey > 0 ? 700 : 300,
+      });
+    }
+  }, [userLocation?.lat, userLocation?.lon, flyToLocationKey, Boolean(mapBundle?.wgs84_bounds)]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -263,9 +417,17 @@ export const OpenFreeMapView: React.FC<Props> = ({
     map.easeTo({ pitch: next ? 52 : 0, bearing: next ? -18 : 0, duration: 500 });
   };
 
-  const handleFlyBerlin = () => {
-    mapRef.current?.flyTo({ center: DEFAULT_CENTER, zoom: DEFAULT_ZOOM, pitch: 0, bearing: 0 });
-    setPitch3d(false);
+  const handleFlyCurrentLocation = () => {
+    if (onLocateMe) {
+      onLocateMe();
+    } else {
+      const target = userLocation || getInitialFastLocation();
+      mapRef.current?.flyTo({
+        center: [target.lon, target.lat],
+        zoom: DEFAULT_ZOOM,
+        pitch: pitch3d ? 48 : 0,
+      });
+    }
   };
 
   return (
@@ -310,10 +472,10 @@ export const OpenFreeMapView: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            onClick={handleFlyBerlin}
-            className="px-2.5 py-0.5 rounded-md font-medium bg-[#263F36] text-[#E9E2D3] hover:bg-[#314F44] transition"
+            onClick={handleFlyCurrentLocation}
+            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md font-medium bg-[#263F36] text-[#E9E2D3] hover:bg-[#314F44] transition"
           >
-            Berlin (9.5)
+            <Crosshair className="h-3 w-3 text-[#C49BFF]" /> My Location
           </button>
         </div>
 

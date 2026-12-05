@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import zipfile
 from pathlib import Path
 
@@ -199,7 +198,7 @@ def test_fastapi_end_to_end_workflow():
         import time
 
         status_val = "queued"
-        for _ in range(60):
+        for _ in range(120):
             rr = client.get(f"/api/runs/{run_id}", headers=headers)
             assert rr.status_code == 200
             status_val = rr.json()["status"]

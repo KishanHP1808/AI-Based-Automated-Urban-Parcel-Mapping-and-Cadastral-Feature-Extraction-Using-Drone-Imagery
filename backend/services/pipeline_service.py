@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import gc
-import json
 import threading
 import traceback
 from datetime import datetime, timezone
@@ -17,7 +16,7 @@ from shapely import make_valid
 from shapely.geometry import LineString, MultiPolygon, Polygon, mapping
 from shapely.ops import unary_union
 
-from core_pipeline.config import BoundaryState, PipelineConfig, detect_hardware, reproject_geometry, to_serializable
+from core_pipeline.config import BoundaryState, PipelineConfig, reproject_geometry, to_serializable
 from core_pipeline.pipeline import run_full_pipeline
 
 from ..db.database import SessionLocal

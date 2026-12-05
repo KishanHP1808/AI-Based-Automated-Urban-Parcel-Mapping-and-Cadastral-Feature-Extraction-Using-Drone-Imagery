@@ -26,10 +26,16 @@ jobs:
           npm ci
           npm run build
 
-      - name: Verify no API keys or direct MapTiler URLs in frontend bundle
+      - name: Verify no API keys or direct backend-only provider URLs in frontend bundle
         run: |
           ! grep -rn "api.maptiler.com" frontend/src frontend/dist
           ! grep -rn "VITE_MAPTILER_API_KEY" frontend/src frontend/dist
+          ! grep -rn "VITE_NVIDIA_API_KEY" frontend/src frontend/dist
+          ! grep -rn "VITE_GOOGLE_MAPS_API_KEY" frontend/src frontend/dist
+          ! grep -rn "VITE_GEOAPIFY_API_KEY" frontend/src frontend/dist
+          ! grep -rn "integrate.api.nvidia.com" frontend/src frontend/dist
+          ! grep -rn "places.googleapis.com" frontend/src frontend/dist
+          ! grep -rn "api.geoapify.com" frontend/src frontend/dist
 
   docker-validate:
     runs-on: ubuntu-latest

@@ -6,7 +6,9 @@ optional. The core UAV AI/GIS pipeline operates 100% locally via Python librarie
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
+import ipaddress
 import json
 import logging
 import re
@@ -23,7 +25,7 @@ from core_pipeline.config import detect_hardware
 
 from ..db.database import IS_POSTGRES, engine
 from ..db.models import Dataset
-from ..settings import is_placeholder_value, mask_secret, settings
+from ..settings import is_placeholder_value, mask_secret, redact_secrets, settings
 from .firebase_service import validate_firebase_config
 from .storage_service import ALLOWED_ALL_EXTS, inspect_uploaded_dataset
 
@@ -74,6 +76,27 @@ async def close_async_http_client() -> None:
 
 def _clean_secret(val: Optional[str]) -> str:
     return (val or "").strip()
+
+
+def _redact_secrets(text: str) -> str:
+    """Scrub API keys, tokens, and query-param credentials from exception messages before returning/logging."""
+    out = str(text or "")
+    for secret_val in (
+        settings.MAPTILER_API_KEY,
+        settings.HF_TOKEN,
+        settings.ROBOFLOW_API_KEY,
+        settings.NVIDIA_API_KEY,
+        settings.GOOGLE_MAPS_API_KEY,
+        settings.GOOGLE_MAPS_JS_API_KEY,
+        settings.GEOAPIFY_API_KEY,
+        settings.FIREBASE_WEB_API_KEY,
+        settings.SECRET_KEY,
+    ):
+        cleaned = _clean_secret(secret_val)
+        if len(cleaned) >= 8 and not is_placeholder_value(cleaned):
+            out = out.replace(cleaned, "[REDACTED]")
+    out = redact_secrets(out)
+    return out
 
 
 def _has_valid_secret_format(val: Optional[str]) -> Tuple[bool, Optional[str]]:
@@ -240,7 +263,7 @@ def validate_maptiler_config(live: bool = False) -> Dict[str, Any]:
         except Exception as exc:
             valid = False
             status = "unreachable"
-            msg = f"Could not reach api.maptiler.com ({exc}); fallback/local map remains available."
+            msg = f"Could not reach api.maptiler.com ({_redact_secrets(str(exc))}); fallback/local map remains available."
 
     return {
         "key": "maptiler",
@@ -314,7 +337,7 @@ def validate_huggingface_config(live: bool = False) -> Dict[str, Any]:
         except Exception as exc:
             valid = False
             status = "unreachable"
-            msg = f"Could not reach huggingface.co ({exc})."
+            msg = f"Could not reach huggingface.co ({_redact_secrets(str(exc))})."
 
     return {
         "key": "huggingface",
@@ -394,7 +417,7 @@ def validate_roboflow_config(live: bool = False) -> Dict[str, Any]:
         except Exception as exc:
             valid = False
             status = "unreachable"
-            msg = f"Could not reach api.roboflow.com ({exc})."
+            msg = f"Could not reach api.roboflow.com ({_redact_secrets(str(exc))})."
 
     return {
         "key": "roboflow",
@@ -491,6 +514,384 @@ def validate_gee_config(live: bool = False) -> Dict[str, Any]:
     }
 
 
+_GOOGLE_NEARBY_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
+def validate_google_maps_config(live: bool = False) -> Dict[str, Any]:
+    """Validate optional Google Location Reference / Places API (New) key cleanly server-side."""
+    key = _clean_secret(settings.GOOGLE_MAPS_API_KEY)
+    ok_fmt, reason = _has_valid_secret_format(key)
+
+    if not ok_fmt:
+        if reason in {"placeholder", "malformed"}:
+            return {
+                "key": "google_location",
+                "name": "Google Location Reference (Places)",
+                "required": False,
+                "configured": False,
+                "valid": False,
+                "status": f"invalid_{reason}",
+                "message": "GOOGLE_MAPS_API_KEY appears malformed or uses a placeholder. Falls back to OpenStreetMap Nominatim/Overpass.",
+                "masked_key": mask_secret(key) if reason == "malformed" else None,
+                "details": {"provider": "places.googleapis.com"},
+            }
+        return {
+            "key": "google_location",
+            "name": "Google Location Reference (Places)",
+            "required": False,
+            "configured": False,
+            "valid": None,
+            "status": "optional_not_configured",
+            "message": "Optional GOOGLE_MAPS_API_KEY not set. Map uses OpenStreetMap Nominatim/Overpass for location search and surroundings.",
+            "masked_key": None,
+            "details": {"provider": "places.googleapis.com"},
+        }
+
+    if not key.startswith("AIza"):
+        return {
+            "key": "google_location",
+            "name": "Google Location Reference (Places)",
+            "required": False,
+            "configured": False,
+            "valid": False,
+            "status": "invalid_format",
+            "message": "GOOGLE_MAPS_API_KEY should start with 'AIza'. Check your Google Cloud API key.",
+            "masked_key": mask_secret(key),
+            "details": {"provider": "places.googleapis.com"},
+        }
+
+    status = "configured"
+    valid: Optional[bool] = None
+    msg = "Google Places Location Reference key configured server-side (never exposed in frontend code)."
+
+    if live:
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                resp = client.post(
+                    "https://places.googleapis.com/v1/places:searchNearby",
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Goog-Api-Key": key,
+                        "X-Goog-FieldMask": "places.displayName",
+                    },
+                    json={
+                        "locationRestriction": {
+                            "circle": {"center": {"latitude": 12.3051, "longitude": 76.6553}, "radius": 250.0}
+                        },
+                        "maxResultCount": 1,
+                    },
+                )
+            if resp.status_code == 200:
+                valid = True
+                status = "active"
+                msg = "Google Places API (New) key verified live for location reference & nearby surroundings."
+            elif resp.status_code in {400, 401, 403}:
+                valid = False
+                status = "invalid_key"
+                msg = f"Google Places API rejected GOOGLE_MAPS_API_KEY (HTTP {resp.status_code}). Verify key/restrictions in Google Cloud."
+            else:
+                valid = False
+                status = "upstream_error"
+                msg = f"Google Places API returned HTTP {resp.status_code}."
+        except Exception as exc:
+            valid = False
+            status = "unreachable"
+            msg = f"Could not reach places.googleapis.com ({_redact_secrets(str(exc))}); OSM fallback remains available."
+
+    return {
+        "key": "google_location",
+        "name": "Google Location Reference (Places)",
+        "required": False,
+        "configured": True,
+        "valid": valid,
+        "status": status,
+        "message": msg,
+        "masked_key": mask_secret(key),
+        "details": {"provider": "places.googleapis.com"},
+    }
+
+
+def validate_google_maps_js_config(live: bool = False) -> Dict[str, Any]:
+    """Validate optional Google Maps JS SDK + Places library key (never exposed in repo source)."""
+    key = _clean_secret(settings.GOOGLE_MAPS_JS_API_KEY)
+    ok_fmt, reason = _has_valid_secret_format(key)
+
+    if not ok_fmt:
+        if reason in {"placeholder", "malformed"}:
+            return {
+                "key": "google_maps_js",
+                "name": "Google Maps JS SDK + Places",
+                "required": False,
+                "configured": False,
+                "valid": False,
+                "status": f"invalid_{reason}",
+                "message": "GOOGLE_MAPS_JS_API_KEY appears malformed or uses a placeholder.",
+                "masked_key": mask_secret(key) if reason == "malformed" else None,
+                "details": {"libraries": ["places"]},
+            }
+        return {
+            "key": "google_maps_js",
+            "name": "Google Maps JS SDK + Places",
+            "required": False,
+            "configured": False,
+            "valid": None,
+            "status": "optional_not_configured",
+            "message": "Optional GOOGLE_MAPS_JS_API_KEY not set. Leaflet, MapLibre 3D, and OpenLayers remain active.",
+            "masked_key": None,
+            "details": {"libraries": ["places"]},
+        }
+
+    if not key.startswith("AIza"):
+        return {
+            "key": "google_maps_js",
+            "name": "Google Maps JS SDK + Places",
+            "required": False,
+            "configured": False,
+            "valid": False,
+            "status": "invalid_format",
+            "message": "GOOGLE_MAPS_JS_API_KEY should start with 'AIza'. Check your Google Cloud key.",
+            "masked_key": mask_secret(key),
+            "details": {"libraries": ["places"]},
+        }
+
+    status = "configured"
+    valid: Optional[bool] = None
+    msg = "Google Maps JS SDK (libraries=places) configured via authenticated backend bootstrap."
+
+    if live:
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                resp = client.get(
+                    "https://maps.googleapis.com/maps/api/js",
+                    params={"key": key, "libraries": "places", "callback": "initMap"},
+                )
+            head = resp.text[:400] if resp.text else ""
+            if resp.status_code == 200 and "google.maps" in head and "InvalidKeyMapError" not in head:
+                valid = True
+                status = "active"
+                msg = "Google Maps JS SDK (libraries=places&callback=initMap) verified HTTP 200."
+            elif resp.status_code in {401, 403} or "InvalidKeyMapError" in head:
+                valid = False
+                status = "invalid_key"
+                msg = "Google Maps JS SDK rejected GOOGLE_MAPS_JS_API_KEY. Verify key & HTTP referrer restrictions."
+            else:
+                valid = False
+                status = "upstream_error"
+                msg = f"Google Maps JS endpoint returned HTTP {resp.status_code}."
+        except Exception as exc:
+            valid = False
+            status = "unreachable"
+            msg = f"Could not reach maps.googleapis.com ({_redact_secrets(str(exc))})."
+
+    return {
+        "key": "google_maps_js",
+        "name": "Google Maps JS SDK + Places",
+        "required": False,
+        "configured": True,
+        "valid": valid,
+        "status": status,
+        "message": msg,
+        "masked_key": mask_secret(key),
+        "details": {"libraries": ["places"]},
+    }
+
+
+def validate_geoapify_config(live: bool = False) -> Dict[str, Any]:
+    """Validate optional Geoapify Geocoding, Reverse, Places v2 & IP-Geo API key."""
+    key = _clean_secret(settings.GEOAPIFY_API_KEY)
+    ok_fmt, reason = _has_valid_secret_format(key)
+
+    if not ok_fmt:
+        if reason in {"placeholder", "malformed"}:
+            return {
+                "key": "geoapify",
+                "name": "Geoapify Geocoding & Places",
+                "required": False,
+                "configured": False,
+                "valid": False,
+                "status": f"invalid_{reason}",
+                "message": "GEOAPIFY_API_KEY appears malformed or uses a placeholder.",
+                "masked_key": mask_secret(key) if reason == "malformed" else None,
+                "details": {"provider": "api.geoapify.com"},
+            }
+        return {
+            "key": "geoapify",
+            "name": "Geoapify Geocoding & Places",
+            "required": False,
+            "configured": False,
+            "valid": None,
+            "status": "optional_not_configured",
+            "message": "Optional GEOAPIFY_API_KEY not set. OpenStreetMap / Google fallbacks remain available.",
+            "masked_key": None,
+            "details": {"provider": "api.geoapify.com"},
+        }
+
+    status = "configured"
+    valid: Optional[bool] = None
+    msg = "Geoapify Geocoding, Reverse, Places v2 & IP-Geo key configured server-side."
+
+    if live:
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                resp = client.get(
+                    "https://api.geoapify.com/v1/geocode/search",
+                    params={"text": "Mysuru", "limit": 1, "format": "json", "apiKey": key},
+                )
+            if resp.status_code == 200:
+                valid = True
+                status = "active"
+                msg = "Geoapify API key verified HTTP 200 (geocode/search, reverse, places, ipinfo)."
+            elif resp.status_code in {401, 403}:
+                valid = False
+                status = "invalid_key"
+                msg = f"Geoapify API rejected GEOAPIFY_API_KEY (HTTP {resp.status_code})."
+            else:
+                valid = False
+                status = "upstream_error"
+                msg = f"Geoapify API returned HTTP {resp.status_code}."
+        except Exception as exc:
+            valid = False
+            status = "unreachable"
+            msg = f"Could not reach api.geoapify.com ({_redact_secrets(str(exc))})."
+
+    return {
+        "key": "geoapify",
+        "name": "Geoapify Geocoding & Places",
+        "required": False,
+        "configured": True,
+        "valid": valid,
+        "status": status,
+        "message": msg,
+        "masked_key": mask_secret(key),
+        "details": {"provider": "api.geoapify.com"},
+    }
+
+
+def get_google_maps_js_client_config() -> Dict[str, Any]:
+    """Return authenticated backend-proxied Google Maps JS script config (never returns raw key to browser)."""
+    cfg = validate_google_maps_js_config(live=False)
+    if not cfg["configured"]:
+        return {
+            "enabled": False,
+            "libraries": ["places"],
+            "script_url": None,
+            "message": cfg["message"],
+        }
+    return {
+        "enabled": True,
+        "libraries": ["places"],
+        "script_url": "/api/location/maps-js-sdk",
+        "message": None,
+    }
+
+
+async def fetch_google_maps_js_sdk() -> str:
+    """Fetch Google Maps JavaScript SDK (libraries=places&callback=initMap) strictly server-side."""
+    cfg = validate_google_maps_js_config(live=False)
+    if not cfg["configured"]:
+        raise HTTPException(status_code=503, detail=cfg["message"])
+
+    key = _clean_secret(settings.GOOGLE_MAPS_JS_API_KEY)
+    url = f"https://maps.googleapis.com/maps/api/js?key={key}&libraries=places&callback=initMap"
+    client = get_async_http_client()
+    try:
+        resp = await client.get(url)
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="Google Maps SDK request timed out; use Leaflet Fast.")
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Google Maps SDK network error ({_redact_secrets(str(exc))}).")
+
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"Google Maps SDK returned HTTP {resp.status_code}.")
+    return resp.text
+
+
+def validate_nvidia_config(live: bool = False) -> Dict[str, Any]:
+    """Validate optional NVIDIA NIM API key (strictly server-side) and optionally check /models."""
+    key = _clean_secret(settings.NVIDIA_API_KEY)
+    base_url = (settings.NVIDIA_BASE_URL or "https://integrate.api.nvidia.com/v1").strip().rstrip("/")
+    model = (settings.NVIDIA_MODEL or "meta/llama-3.1-8b-instruct").strip()
+    ok_fmt, reason = _has_valid_secret_format(key)
+
+    if not ok_fmt:
+        if reason in {"placeholder", "malformed"}:
+            return {
+                "key": "nvidia",
+                "name": "NVIDIA NIM AI",
+                "required": False,
+                "configured": False,
+                "valid": False,
+                "status": f"invalid_{reason}",
+                "message": "NVIDIA_API_KEY appears malformed or still uses a placeholder. Check .env or Vercel env.",
+                "masked_key": mask_secret(key) if reason == "malformed" else None,
+                "details": {"model": model, "base_url": base_url},
+            }
+        return {
+            "key": "nvidia",
+            "name": "NVIDIA NIM AI",
+            "required": False,
+            "configured": False,
+            "valid": None,
+            "status": "optional_not_configured",
+            "message": "Optional NVIDIA_API_KEY not set. Core UAV cadastral extraction runs 100% locally without it.",
+            "masked_key": None,
+            "details": {"model": model, "base_url": base_url},
+        }
+
+    if not key.startswith("nvapi-"):
+        return {
+            "key": "nvidia",
+            "name": "NVIDIA NIM AI",
+            "required": False,
+            "configured": False,
+            "valid": False,
+            "status": "invalid_format",
+            "message": "NVIDIA_API_KEY should start with 'nvapi-'. Verify your key in .env.",
+            "masked_key": mask_secret(key),
+            "details": {"model": model, "base_url": base_url},
+        }
+
+    status = "configured"
+    valid: Optional[bool] = None
+    msg = f"NVIDIA NIM API key configured server-side (model: {model})."
+
+    if live:
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                resp = client.get(
+                    f"{base_url}/models",
+                    headers={"Authorization": f"Bearer {key}"},
+                )
+            if resp.status_code == 200:
+                valid = True
+                status = "active"
+                msg = f"NVIDIA NIM API key verified against {base_url}/models (model: {model})."
+            elif resp.status_code in {401, 403}:
+                valid = False
+                status = "invalid_key"
+                msg = f"NVIDIA NIM API key rejected (HTTP {resp.status_code}). Check NVIDIA_API_KEY in .env."
+            else:
+                valid = False
+                status = "upstream_error"
+                msg = f"NVIDIA NIM API returned HTTP {resp.status_code}."
+        except Exception as exc:
+            valid = False
+            status = "unreachable"
+            msg = f"Could not reach {base_url} ({_redact_secrets(str(exc))})."
+
+    return {
+        "key": "nvidia",
+        "name": "NVIDIA NIM AI",
+        "required": False,
+        "configured": True,
+        "valid": valid,
+        "status": status,
+        "message": msg,
+        "masked_key": mask_secret(key),
+        "details": {"model": model, "base_url": base_url},
+    }
+
+
 def validate_local_pipeline_config() -> Dict[str, Any]:
     """Verify local Python libraries (OpenCV, PyTorch/SAM, GeoPandas, GDAL, ICP, LSA) are ready."""
     hw = detect_hardware(settings.SAM_CHECKPOINT_PATH)
@@ -541,6 +942,10 @@ def get_all_integrations_status(live: bool = False) -> Dict[str, Any]:
         validate_maptiler_config(live=live),
         validate_huggingface_config(live=live),
         validate_roboflow_config(live=live),
+        validate_nvidia_config(live=live),
+        validate_google_maps_config(live=live),
+        validate_google_maps_js_config(live=live),
+        validate_geoapify_config(live=live),
         validate_gee_config(live=live),
     ]
     errors = [f"{it['name']}: {it['message']}" for it in items if it["valid"] is False]
@@ -602,7 +1007,7 @@ async def fetch_maptiler_tile(style: str, z: int, x: int, y: int) -> Tuple[bytes
     except httpx.TimeoutException:
         raise HTTPException(status_code=504, detail="MapTiler tile request timed out; use fallback or local map.")
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"MapTiler network error ({exc}); use fallback or local map.")
+        raise HTTPException(status_code=502, detail=f"MapTiler network error ({_redact_secrets(str(exc))}); use fallback or local map.")
 
     if resp.status_code in {401, 403}:
         raise HTTPException(
@@ -785,7 +1190,7 @@ def import_roboflow_dataset(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Roboflow import error: {exc}")
+        raise HTTPException(status_code=502, detail=f"Roboflow import error: {_redact_secrets(str(exc))}")
 
     extracted = _safe_extract_zip(zip_path, dest_dir)
     registered_count = 0
@@ -829,4 +1234,467 @@ def import_roboflow_dataset(
         "extracted_files": len(extracted),
         "registered_datasets": registered_count,
         "destination_dir": str(dest_dir),
+    }
+
+
+async def analyze_with_nvidia_nim(
+    prompt: str,
+    context: Optional[Dict[str, Any]] = None,
+    model: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Query NVIDIA NIM Chat Completions server-side for advisory cadastral summary/notes."""
+    nv = validate_nvidia_config(live=False)
+    if not nv["configured"]:
+        raise HTTPException(status_code=503, detail=nv["message"])
+
+    cleaned_prompt = (prompt or "").strip()
+    if not cleaned_prompt:
+        raise HTTPException(status_code=400, detail="Prompt must not be empty.")
+
+    key = _clean_secret(settings.NVIDIA_API_KEY)
+    base_url = (settings.NVIDIA_BASE_URL or "https://integrate.api.nvidia.com/v1").strip().rstrip("/")
+    chosen_model = (model or settings.NVIDIA_MODEL or "meta/llama-3.1-8b-instruct").strip()
+
+    user_content = cleaned_prompt
+    if context:
+        user_content = f"{cleaned_prompt}\n\nCadastral context:\n{json.dumps(context, default=str)[:3000]}"
+
+    payload = {
+        "model": chosen_model,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "You are the Urban Cadastral AI advisory assistant. Provide concise GIS/cadastral guidance "
+                    "respecting the five boundary states (ai_detected, inferred_occluded, auto_adjusted, "
+                    "manually_verified, legacy_reference). Never claim AI boundaries are legal survey boundaries."
+                ),
+            },
+            {"role": "user", "content": user_content},
+        ],
+        "temperature": 0.2,
+        "max_tokens": 512,
+    }
+
+    client = get_async_http_client()
+    try:
+        resp = await client.post(
+            f"{base_url}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        )
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="NVIDIA NIM request timed out.")
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"NVIDIA NIM network error ({_redact_secrets(str(exc))}).")
+
+    if resp.status_code in {401, 403}:
+        raise HTTPException(status_code=502, detail=f"NVIDIA NIM rejected NVIDIA_API_KEY (HTTP {resp.status_code}).")
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=502, detail=f"NVIDIA NIM returned HTTP {resp.status_code}: {resp.text[:200]}")
+
+    body = resp.json()
+    choices = body.get("choices") or []
+    reply = ""
+    if choices:
+        reply = (choices[0].get("message") or {}).get("content", "")
+
+    return {
+        "model": body.get("model") or chosen_model,
+        "reply": reply,
+        "usage": body.get("usage"),
+    }
+
+
+async def search_location_with_google(query: str, max_results: int = 5) -> Dict[str, Any]:
+    """Resolve a place/address/neighborhood query via Google Places API (New) server-side."""
+    g_cfg = validate_google_maps_config(live=False)
+    cleaned_query = (query or "").strip()
+    if not cleaned_query:
+        raise HTTPException(status_code=400, detail="Location search query must not be empty.")
+    if not g_cfg["configured"]:
+        return {"configured": False, "source": "unconfigured", "results": []}
+
+    key = _clean_secret(settings.GOOGLE_MAPS_API_KEY)
+    client = get_async_http_client()
+    try:
+        resp = await client.post(
+            "https://places.googleapis.com/v1/places:searchText",
+            headers={
+                "Content-Type": "application/json",
+                "X-Goog-Api-Key": key,
+                "X-Goog-FieldMask": "places.displayName,places.location,places.formattedAddress,places.primaryTypeDisplayName",
+            },
+            json={"textQuery": cleaned_query, "maxResultCount": min(max(1, max_results), 10)},
+        )
+    except httpx.HTTPError as exc:
+        return {"configured": True, "source": "error", "error": _redact_secrets(str(exc)), "results": []}
+
+    if resp.status_code != 200:
+        return {"configured": True, "source": f"http_{resp.status_code}", "results": []}
+
+    places = resp.json().get("places") or []
+    results = []
+    for p in places:
+        loc = p.get("location") or {}
+        lat = loc.get("latitude")
+        lon = loc.get("longitude")
+        if lat is None or lon is None:
+            continue
+        name = (p.get("displayName") or {}).get("text") or ""
+        addr = p.get("formattedAddress") or name
+        ptype = (p.get("primaryTypeDisplayName") or {}).get("text") or "Place"
+        results.append(
+            {
+                "name": name,
+                "label": f"{name} — {addr}" if name and addr and name not in addr else (addr or name),
+                "formatted_address": addr,
+                "primary_type": ptype,
+                "lat": float(lat),
+                "lon": float(lon),
+            }
+        )
+    return {"configured": True, "source": "google_places", "results": results}
+
+
+async def fetch_nearby_surroundings_google(
+    lat: float,
+    lon: float,
+    radius_m: float = 450.0,
+) -> Dict[str, Any]:
+    """Fetch nearby verified landmarks/places & locality label around (lat, lon) via Google Places API (New)."""
+    g_cfg = validate_google_maps_config(live=False)
+    if not g_cfg["configured"]:
+        return {"configured": False, "source": "unconfigured", "area_label": None, "features": []}
+
+    radius = max(100.0, min(float(radius_m), 2500.0))
+    cache_key = f"{lat:.3f},{lon:.3f},{int(radius)}"
+    cached = _GOOGLE_NEARBY_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    key = _clean_secret(settings.GOOGLE_MAPS_API_KEY)
+    client = get_async_http_client()
+    try:
+        resp = await client.post(
+            "https://places.googleapis.com/v1/places:searchNearby",
+            headers={
+                "Content-Type": "application/json",
+                "X-Goog-Api-Key": key,
+                "X-Goog-FieldMask": "places.displayName,places.location,places.shortFormattedAddress,places.primaryTypeDisplayName,places.types",
+            },
+            json={
+                "locationRestriction": {
+                    "circle": {"center": {"latitude": float(lat), "longitude": float(lon)}, "radius": radius}
+                },
+                "maxResultCount": 20,
+            },
+        )
+    except httpx.HTTPError as exc:
+        return {"configured": True, "source": "error", "error": _redact_secrets(str(exc)), "area_label": None, "features": []}
+
+    if resp.status_code != 200:
+        return {"configured": True, "source": f"http_{resp.status_code}", "area_label": None, "features": []}
+
+    places = resp.json().get("places") or []
+    features: List[Dict[str, Any]] = []
+    area_candidates: List[str] = []
+    for p in places:
+        loc = p.get("location") or {}
+        p_lat = loc.get("latitude")
+        p_lon = loc.get("longitude")
+        if p_lat is None or p_lon is None:
+            continue
+        name = (p.get("displayName") or {}).get("text") or "Landmark"
+        ptype = (p.get("primaryTypeDisplayName") or {}).get("text") or "Place"
+        short_addr = p.get("shortFormattedAddress") or ""
+        if short_addr:
+            parts = [seg.strip() for seg in short_addr.split(",") if seg.strip()]
+            if len(parts) >= 2:
+                area_candidates.append(", ".join(parts[-2:]))
+            else:
+                area_candidates.append(short_addr)
+        features.append(
+            {
+                "type": "Feature",
+                "properties": {
+                    "kind": "landmark",
+                    "name": f"{name} ({ptype})",
+                    "address": short_addr,
+                    "source": "google_places",
+                },
+                "geometry": {"type": "Point", "coordinates": [float(p_lon), float(p_lat)]},
+            }
+        )
+
+    area_label = area_candidates[0] if area_candidates else None
+    result = {
+        "configured": True,
+        "source": "google_places",
+        "area_label": area_label,
+        "count": len(features),
+        "features": features,
+    }
+    if len(_GOOGLE_NEARBY_CACHE) > 256:
+        _GOOGLE_NEARBY_CACHE.clear()
+    _GOOGLE_NEARBY_CACHE[cache_key] = result
+    return result
+
+
+async def search_location_with_geoapify(query: str, max_results: int = 5) -> Dict[str, Any]:
+    """Resolve an address, street, or neighborhood query via Geoapify Geocoding API."""
+    g_cfg = validate_geoapify_config(live=False)
+    cleaned_query = (query or "").strip()
+    if not cleaned_query:
+        raise HTTPException(status_code=400, detail="Location search query must not be empty.")
+    if not g_cfg["configured"]:
+        return {"configured": False, "source": "unconfigured", "results": []}
+
+    key = _clean_secret(settings.GEOAPIFY_API_KEY)
+    client = get_async_http_client()
+    try:
+        resp = await client.get(
+            "https://api.geoapify.com/v1/geocode/search",
+            params={
+                "text": cleaned_query,
+                "limit": min(max(1, max_results), 10),
+                "format": "json",
+                "apiKey": key,
+            },
+        )
+    except httpx.HTTPError as exc:
+        return {"configured": True, "source": "error", "error": _redact_secrets(str(exc)), "results": []}
+
+    if resp.status_code != 200:
+        return {"configured": True, "source": f"http_{resp.status_code}", "results": []}
+
+    rows = resp.json().get("results") or []
+    results = []
+    for row in rows:
+        lat = row.get("lat")
+        lon = row.get("lon")
+        if lat is None or lon is None:
+            continue
+        formatted = row.get("formatted") or cleaned_query
+        name = row.get("name") or row.get("street") or row.get("suburb") or row.get("city") or formatted
+        results.append(
+            {
+                "name": str(name),
+                "label": str(formatted),
+                "formatted_address": str(formatted),
+                "primary_type": str(row.get("result_type") or "address"),
+                "lat": float(lat),
+                "lon": float(lon),
+                "provider": "geoapify",
+            }
+        )
+    return {"configured": True, "source": "geoapify", "results": results}
+
+
+async def reverse_geocode_geoapify(lat: float, lon: float) -> Dict[str, Any]:
+    """Reverse geocode coordinates via Geoapify into a concise neighborhood/city label."""
+    g_cfg = validate_geoapify_config(live=False)
+    if not g_cfg["configured"]:
+        return {"configured": False, "source": "unconfigured", "label": None, "formatted": None}
+
+    key = _clean_secret(settings.GEOAPIFY_API_KEY)
+    client = get_async_http_client()
+    try:
+        resp = await client.get(
+            "https://api.geoapify.com/v1/geocode/reverse",
+            params={"lat": float(lat), "lon": float(lon), "format": "json", "apiKey": key},
+        )
+    except httpx.HTTPError as exc:
+        return {"configured": True, "source": "error", "error": _redact_secrets(str(exc)), "label": None, "formatted": None}
+
+    if resp.status_code != 200:
+        return {"configured": True, "source": f"http_{resp.status_code}", "label": None, "formatted": None}
+
+    rows = resp.json().get("results") or []
+    if not rows:
+        return {"configured": True, "source": "geoapify", "label": None, "formatted": None}
+
+    top = rows[0]
+    parts = [p for p in [top.get("suburb") or top.get("district") or top.get("street"), top.get("city") or top.get("county"), top.get("state")] if p]
+    label = ", ".join(parts[:2]) if parts else top.get("formatted")
+    return {
+        "configured": True,
+        "source": "geoapify",
+        "label": label,
+        "formatted": top.get("formatted"),
+        "city": top.get("city"),
+        "suburb": top.get("suburb"),
+        "state": top.get("state"),
+        "country": top.get("country"),
+    }
+
+
+async def fetch_nearby_surroundings_geoapify(
+    lat: float,
+    lon: float,
+    radius_m: float = 450.0,
+) -> Dict[str, Any]:
+    """Fetch nearby places via Geoapify Places v2 API."""
+    g_cfg = validate_geoapify_config(live=False)
+    if not g_cfg["configured"]:
+        return {"configured": False, "source": "unconfigured", "features": []}
+
+    radius = max(100, min(int(radius_m), 2500))
+    key = _clean_secret(settings.GEOAPIFY_API_KEY)
+    client = get_async_http_client()
+    try:
+        resp = await client.get(
+            "https://api.geoapify.com/v2/places",
+            params={
+                "categories": "commercial,education,healthcare,leisure,public_transport,office",
+                "filter": f"circle:{float(lon)},{float(lat)},{radius}",
+                "limit": 20,
+                "apiKey": key,
+            },
+        )
+    except httpx.HTTPError as exc:
+        return {"configured": True, "source": "error", "error": _redact_secrets(str(exc)), "features": []}
+
+    if resp.status_code != 200:
+        return {"configured": True, "source": f"http_{resp.status_code}", "features": []}
+
+    raw_features = resp.json().get("features") or []
+    features: List[Dict[str, Any]] = []
+    for f in raw_features:
+        props = f.get("properties") or {}
+        geom = f.get("geometry")
+        if not geom:
+            continue
+        name = props.get("name") or props.get("street") or "Place"
+        cats = props.get("categories") or []
+        cat_label = str(cats[-1]).split(".")[-1] if cats else "place"
+        features.append(
+            {
+                "type": "Feature",
+                "properties": {
+                    "kind": "landmark",
+                    "name": f"{name} ({cat_label})",
+                    "address": props.get("formatted") or "",
+                    "source": "geoapify",
+                },
+                "geometry": geom,
+            }
+        )
+    return {"configured": True, "source": "geoapify", "count": len(features), "features": features}
+
+
+def _is_public_ip(raw_ip: str) -> bool:
+    try:
+        ip_obj = ipaddress.ip_address(raw_ip.strip())
+        return not (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved)
+    except ValueError:
+        return False
+
+
+async def geolocate_ip_geoapify(forwarded_ip: Optional[str] = None) -> Dict[str, Any]:
+    """Estimate current city/coordinates via Geoapify IPinfo when browser GPS is unavailable."""
+    g_cfg = validate_geoapify_config(live=False)
+    if not g_cfg["configured"]:
+        return {"configured": False, "source": "unconfigured", "lat": None, "lon": None, "label": None}
+
+    key = _clean_secret(settings.GEOAPIFY_API_KEY)
+    params: Dict[str, Any] = {"apiKey": key}
+    if forwarded_ip and _is_public_ip(forwarded_ip):
+        params["ip"] = forwarded_ip.strip()
+
+    client = get_async_http_client()
+    try:
+        resp = await client.get("https://api.geoapify.com/v1/ipinfo", params=params)
+    except httpx.HTTPError as exc:
+        return {"configured": True, "source": "error", "error": _redact_secrets(str(exc)), "lat": None, "lon": None, "label": None}
+
+    if resp.status_code != 200:
+        return {"configured": True, "source": f"http_{resp.status_code}", "lat": None, "lon": None, "label": None}
+
+    data = resp.json()
+    loc = data.get("location") or {}
+    lat = loc.get("latitude")
+    lon = loc.get("longitude")
+    city = (data.get("city") or {}).get("name")
+    state = (data.get("state") or {}).get("name")
+    country = (data.get("country") or {}).get("name")
+    parts = [p for p in [city, state, country] if p]
+    return {
+        "configured": True,
+        "source": "geoapify_ip",
+        "lat": float(lat) if lat is not None else None,
+        "lon": float(lon) if lon is not None else None,
+        "label": ", ".join(parts[:2]) if parts else None,
+        "city": city,
+        "state": state,
+        "country": country,
+    }
+
+
+async def search_location_unified(query: str, max_results: int = 5) -> Dict[str, Any]:
+    """Query configured Google Places and Geoapify Geocoding in parallel and merge results."""
+    g_res, ga_res = await asyncio.gather(
+        search_location_with_google(query=query, max_results=max_results),
+        search_location_with_geoapify(query=query, max_results=max_results),
+    )
+    combined: List[Dict[str, Any]] = []
+    for item in (g_res.get("results") or []):
+        combined.append({**item, "provider": item.get("provider") or "google_places"})
+    for item in (ga_res.get("results") or []):
+        # Avoid near-duplicate coordinates from both providers
+        if any(abs(c["lat"] - item["lat"]) < 0.0005 and abs(c["lon"] - item["lon"]) < 0.0005 for c in combined):
+            continue
+        combined.append(item)
+
+    sources = [s for s in [g_res.get("source") if g_res.get("results") else None, ga_res.get("source") if ga_res.get("results") else None] if s]
+    return {
+        "configured": bool(g_res.get("configured") or ga_res.get("configured")),
+        "source": "+".join(sources) if sources else (ga_res.get("source") or g_res.get("source") or "unconfigured"),
+        "results": combined[: max(1, min(max_results, 10))],
+    }
+
+
+async def fetch_nearby_surroundings_unified(
+    lat: float,
+    lon: float,
+    radius_m: float = 450.0,
+) -> Dict[str, Any]:
+    """Combine Google Places, Geoapify Places v2, and Geoapify Reverse Geocoding cleanly."""
+    g_res, ga_places, ga_rev = await asyncio.gather(
+        fetch_nearby_surroundings_google(lat=lat, lon=lon, radius_m=radius_m),
+        fetch_nearby_surroundings_geoapify(lat=lat, lon=lon, radius_m=radius_m),
+        reverse_geocode_geoapify(lat=lat, lon=lon),
+    )
+    features: List[Dict[str, Any]] = list(g_res.get("features") or [])
+    for gf in (ga_places.get("features") or []):
+        coords = (gf.get("geometry") or {}).get("coordinates") or []
+        if len(coords) < 2:
+            continue
+        lon2, lat2 = coords[0], coords[1]
+        if any(
+            abs((ef.get("geometry") or {}).get("coordinates", [0, 0])[1] - lat2) < 0.00015
+            and abs((ef.get("geometry") or {}).get("coordinates", [0, 0])[0] - lon2) < 0.00015
+            for ef in features
+        ):
+            continue
+        features.append(gf)
+
+    area_label = ga_rev.get("label") or g_res.get("area_label")
+    sources = [
+        s
+        for s in [
+            "google_places" if g_res.get("features") else None,
+            "geoapify" if (ga_places.get("features") or ga_rev.get("label")) else None,
+        ]
+        if s
+    ]
+    return {
+        "configured": bool(g_res.get("configured") or ga_places.get("configured") or ga_rev.get("configured")),
+        "source": "+".join(sources) if sources else "unconfigured",
+        "area_label": area_label,
+        "count": len(features),
+        "features": features,
     }

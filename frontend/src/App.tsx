@@ -761,6 +761,16 @@ export function App() {
                 <button
                   key={item.id}
                   onClick={() => handleSelectNav(item.id)}
+                  onMouseEnter={() => {
+                    if (item.id === "map") {
+                      void import("./pages/MapWorkspace");
+                    }
+                  }}
+                  onFocus={() => {
+                    if (item.id === "map") {
+                      void import("./pages/MapWorkspace");
+                    }
+                  }}
                   title={sidebarCollapsed ? item.label : undefined}
                   className={`group relative w-full flex items-center ${
                     sidebarCollapsed ? "lg:justify-center lg:px-2" : "gap-2.5 px-2.5"

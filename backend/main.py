@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import logging
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -20,6 +21,8 @@ from .services.pipeline_service import shutdown_pipeline_executor
 from .settings import settings
 
 logger = logging.getLogger(__name__)
+logging.getLogger("pyogrio").setLevel(logging.WARNING)
+logging.getLogger("fiona").setLevel(logging.WARNING)
 
 
 @asynccontextmanager
@@ -91,6 +94,8 @@ def health_ready():
 
 def _mount_frontend_dist(application: FastAPI) -> None:
     """Serve built Vite SPA assets when bundled for single-container deployment."""
+    if os.getenv("VERCEL") == "1" or os.getenv("VERCEL_ENV"):
+        return
     if not settings.SERVE_FRONTEND_DIST:
         return
     configured = Path(settings.FRONTEND_DIST_DIR)

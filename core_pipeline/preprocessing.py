@@ -14,12 +14,12 @@ import numpy as np
 import pandas as pd
 import rasterio
 from pyproj import CRS
-from rasterio.transform import Affine, from_bounds
+from rasterio.transform import Affine
 from rasterio.warp import Resampling, calculate_default_transform, reproject
 from shapely import wkt as shapely_wkt
 from shapely.geometry import Point
 
-from .config import PipelineConfig
+from .config import PipelineConfig, sanitize_gtiff_profile
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +145,7 @@ def reproject_raster(
     with rasterio.open(input_path) as src:
         if CRS.from_user_input(src.crs) == dst_crs:
             # Copy directly if CRS already matches
-            profile = src.profile.copy()
+            profile = sanitize_gtiff_profile(src.profile)
             with rasterio.open(out_path, "w", **profile) as dst:
                 dst.write(src.read())
             return inspect_raster(out_path)
@@ -153,7 +153,7 @@ def reproject_raster(
         transform, width, height = calculate_default_transform(
             src.crs, dst_crs, src.width, src.height, *src.bounds
         )
-        profile = src.profile.copy()
+        profile = sanitize_gtiff_profile(src.profile)
         profile.update(
             {
                 "driver": "GTiff",

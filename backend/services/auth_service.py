@@ -6,11 +6,12 @@ import hashlib
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
+import jwt
+from jwt import PyJWTError
 from passlib.context import CryptContext
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -59,7 +60,7 @@ def get_user_from_token(token: Optional[str], db: Session) -> Optional[User]:
         if user_id_str is None:
             return None
         user_id = int(user_id_str)
-    except (JWTError, ValueError):
+    except (PyJWTError, ValueError):
         return None
     return db.query(User).filter(User.id == user_id, User.is_active == True).first()  # noqa: E712
 
