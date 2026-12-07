@@ -6,7 +6,9 @@ import VectorLayer from "ol/layer/Vector.js";
 import VectorSource from "ol/source/Vector.js";
 import GeoJSON from "ol/format/GeoJSON.js";
 import { Fill, Stroke, Style, Circle as CircleStyle } from "ol/style.js";
-import { fromLonLat, transformExtent } from "ol/proj.js";
+import { fromLonLat, toLonLat, transformExtent } from "ol/proj.js";
+import ScaleLine from "ol/control/ScaleLine.js";
+import { defaults as defaultControls } from "ol/control/defaults.js";
 import { apply } from "ol-mapbox-style";
 import "ol/ol.css";
 import { AlertTriangle, Crosshair } from "lucide-react";
@@ -27,7 +29,7 @@ interface Props {
 }
 
 const LIBERTY_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
-const DEFAULT_ZOOM = 16;
+const DEFAULT_ZOOM = 17;
 
 const OVERLAY_SPECS: Array<{
   bundleKey: string;
@@ -89,6 +91,7 @@ export const OpenLayersMapView: React.FC<Props> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<Map | null>(null);
+  const coordsTextRef = useRef<HTMLSpanElement | null>(null);
   const basemapGroupRef = useRef<LayerGroup | null>(null);
   const overlayGroupRef = useRef<LayerGroup | null>(null);
   const latestSelectRef = useRef(onSelectParcel);
@@ -106,11 +109,20 @@ export const OpenLayersMapView: React.FC<Props> = ({
 
     const olMap = new Map({
       target: containerRef.current,
+      controls: defaultControls().extend([new ScaleLine({ units: "metric" })]),
       layers: [openfreemap, overlays],
       view: new View({
         center: fromLonLat([initialLoc.lon, initialLoc.lat]),
-        zoom: DEFAULT_ZOOM,
+        zoom: initialLoc.accuracy_m && initialLoc.accuracy_m <= 50 ? 18 : DEFAULT_ZOOM,
+        maxZoom: 22,
       }),
+    });
+
+    olMap.on("pointermove", (evt) => {
+      if (evt.dragging || !coordsTextRef.current) return;
+      const [lon, lat] = toLonLat(evt.coordinate);
+      const z = olMap.getView().getZoom() ?? DEFAULT_ZOOM;
+      coordsTextRef.current.textContent = `Lat: ${lat.toFixed(7)} | Lon: ${lon.toFixed(7)} (WGS84) • z${z.toFixed(1)}`;
     });
 
     olMap.on("singleclick", (evt) => {
@@ -359,6 +371,10 @@ export const OpenLayersMapView: React.FC<Props> = ({
             <span>{mapError}</span>
           </div>
         )}
+      </div>
+
+      <div className="absolute bottom-3 left-3 z-10 rounded-lg bg-[#182922]/92 backdrop-blur-md px-3 py-1 text-[11px] font-mono text-[#E9E2D3] border border-[#E9E2D3]/20 shadow">
+        <span ref={coordsTextRef}>Move cursor for 7-decimal (cm) coordinates</span>
       </div>
     </div>
   );

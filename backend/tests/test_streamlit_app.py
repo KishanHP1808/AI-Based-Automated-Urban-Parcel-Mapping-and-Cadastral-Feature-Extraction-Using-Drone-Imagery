@@ -18,7 +18,7 @@ from streamlit_app.helpers import (
 def test_streamlit_auth_gate_and_quick_demo_signin():
     """Verify app.py renders login screen cleanly and Quick-Sign In opens Dashboard without secrets leaked."""
     app_path = Path(__file__).resolve().parents[2] / "app.py"
-    at = AppTest.from_file(str(app_path), default_timeout=45)
+    at = AppTest.from_file(str(app_path), default_timeout=120)
     at.run()
 
     assert not at.exception

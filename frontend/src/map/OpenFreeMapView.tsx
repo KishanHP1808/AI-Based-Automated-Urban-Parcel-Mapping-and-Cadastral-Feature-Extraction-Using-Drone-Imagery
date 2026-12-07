@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Map as MapLibreMap, NavigationControl, StyleSpecification } from "maplibre-gl";
+import { Map as MapLibreMap, NavigationControl, ScaleControl, StyleSpecification } from "maplibre-gl";
 import "./maplibreSetup";
 import { AlertTriangle, Crosshair } from "lucide-react";
 import { LayerVisibility } from "./CadastralMap";
@@ -20,7 +20,7 @@ interface Props {
 }
 
 const LIBERTY_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
-const DEFAULT_ZOOM = 16;
+const DEFAULT_ZOOM = 17;
 
 const OVERLAY_SPECS: Array<{
   sourceId: string;
@@ -264,6 +264,7 @@ export const OpenFreeMapView: React.FC<Props> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
+  const coordsTextRef = useRef<HTMLSpanElement | null>(null);
   const didInitStyleRef = useRef(false);
   const latestBundleRef = useRef(mapBundle);
   const latestVisRef = useRef(visibility);
@@ -289,12 +290,19 @@ export const OpenFreeMapView: React.FC<Props> = ({
       container: containerRef.current,
       style: LIBERTY_STYLE_URL,
       center: [initialLoc.lon, initialLoc.lat],
-      zoom: DEFAULT_ZOOM,
+      zoom: initialLoc.accuracy_m && initialLoc.accuracy_m <= 50 ? 18 : DEFAULT_ZOOM,
+      maxZoom: 22,
       pitch: 45,
       bearing: -12,
     });
 
     map.addControl(new NavigationControl({ visualizePitch: true }), "top-left");
+    map.addControl(new ScaleControl({ maxWidth: 150, unit: "metric" }), "bottom-right");
+    map.on("mousemove", (e) => {
+      if (coordsTextRef.current) {
+        coordsTextRef.current.textContent = `Lat: ${e.lngLat.lat.toFixed(7)} | Lon: ${e.lngLat.lng.toFixed(7)} (WGS84) • z${map.getZoom().toFixed(1)}`;
+      }
+    });
     map.on("error", (ev) => {
       const msg = ev?.error?.message;
       if (msg && /Failed to fetch|NetworkError|404|403|50/i.test(msg)) {
@@ -485,6 +493,10 @@ export const OpenFreeMapView: React.FC<Props> = ({
             <span>{mapError}</span>
           </div>
         )}
+      </div>
+
+      <div className="absolute bottom-3 left-3 z-10 rounded-lg bg-[#182922]/92 backdrop-blur-md px-3 py-1 text-[11px] font-mono text-[#E9E2D3] border border-[#E9E2D3]/20 shadow">
+        <span ref={coordsTextRef}>Move cursor for 7-decimal (cm) coordinates</span>
       </div>
     </div>
   );

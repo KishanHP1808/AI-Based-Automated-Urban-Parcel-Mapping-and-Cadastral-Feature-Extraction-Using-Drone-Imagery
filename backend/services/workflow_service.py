@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +13,7 @@ from pyproj import Transformer
 from shapely import make_valid
 from shapely.geometry import LineString, MultiPolygon, Polygon, shape
 from shapely.ops import split as shapely_split, unary_union
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from core_pipeline.alignment import georeference_raster_with_gcps
@@ -49,6 +51,62 @@ class WorkflowError(Exception):
         super().__init__(detail)
         self.detail = detail
         self.status_code = status_code
+
+
+_CRS_RE = re.compile(r"^(EPSG:\d{4,6}|[A-Za-z0-9_+:=.,/\-\s]{3,64})$")
+
+
+def create_project_record(
+    db: Session,
+    *,
+    owner_id: int,
+    name: str,
+    study_area: str,
+    location: str,
+    target_crs: str = "EPSG:32643",
+    description: Optional[str] = None,
+    config_json: Optional[Dict[str, Any]] = None,
+) -> Project:
+    """Validate, check duplicates for the same owner, and create a Project record in one round-trip."""
+    clean_name = (name or "").strip()
+    clean_area = (study_area or "").strip()
+    clean_loc = (location or "").strip()
+    clean_crs = (target_crs or "EPSG:32643").strip().upper()
+    clean_desc = description.strip() if isinstance(description, str) and description.strip() else None
+
+    if len(clean_name) < 2:
+        raise WorkflowError("Project Name must be at least 2 characters.", status_code=400)
+    if len(clean_area) < 2:
+        raise WorkflowError("Study Area must be at least 2 characters.", status_code=400)
+    if len(clean_loc) < 2:
+        raise WorkflowError("Location must be at least 2 characters.", status_code=400)
+    if not _CRS_RE.match(clean_crs):
+        raise WorkflowError("Invalid Target CRS format (expected e.g. EPSG:32643).", status_code=400)
+
+    dup = (
+        db.query(Project.id)
+        .filter(Project.owner_id == owner_id, func.lower(Project.name) == clean_name.lower())
+        .first()
+    )
+    if dup:
+        raise WorkflowError(
+            f"A project named '{clean_name}' already exists. Choose a distinct name or select the existing project.",
+            status_code=409,
+        )
+
+    p = Project(
+        owner_id=owner_id,
+        name=clean_name,
+        study_area=clean_area,
+        location=clean_loc,
+        target_crs=clean_crs,
+        description=clean_desc,
+        config_json=config_json or {},
+    )
+    db.add(p)
+    db.commit()
+    db.refresh(p)
+    return p
 
 
 def _safe_filename(filename: str) -> str:

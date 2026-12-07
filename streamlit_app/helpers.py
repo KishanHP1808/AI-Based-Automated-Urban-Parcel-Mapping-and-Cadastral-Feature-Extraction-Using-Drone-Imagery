@@ -15,7 +15,6 @@ from sqlalchemy.orm import Session
 from backend.db.database import SessionLocal, init_db
 from backend.db.models import Dataset, ProcessingRun, Project
 from backend.services.auth_service import ensure_seed_user
-from backend.services.integrations_service import geolocate_ip_geoapify, get_all_integrations_status
 from backend.settings import redact_secrets, settings
 from core_pipeline.config import BoundaryState
 
@@ -201,6 +200,8 @@ def dataset_preview_bytes(ds: Dataset, kind: str = "original") -> Optional[bytes
 
 def get_integrations_map(live: bool = False) -> Dict[str, Dict[str, Any]]:
     """Return server-side integration status items keyed by service key (secrets always masked)."""
+    from backend.services.integrations_service import get_all_integrations_status
+
     payload = get_all_integrations_status(live=live)
     return {item["key"]: item for item in payload.get("integrations", []) if isinstance(item, dict) and "key" in item}
 
@@ -210,6 +211,8 @@ def init_location_state() -> Tuple[float, float, str]:
     if "explore_lat" not in st.session_state or "explore_lon" not in st.session_state:
         lat, lon, label = DEFAULT_FALLBACK_LAT, DEFAULT_FALLBACK_LON, DEFAULT_FALLBACK_LABEL
         try:
+            from backend.services.integrations_service import geolocate_ip_geoapify
+
             res = run_async(geolocate_ip_geoapify(None))
             if res.get("lat") is not None and res.get("lon") is not None:
                 lat = float(res["lat"])

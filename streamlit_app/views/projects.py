@@ -5,9 +5,8 @@ from __future__ import annotations
 import streamlit as st
 from sqlalchemy import func
 
-from backend.db.models import Dataset, ParcelFinal, ProcessingRun, Project
+from backend.db.models import Dataset, ParcelFinal, ProcessingRun, User
 from backend.services.auth_service import verify_project_access
-from backend.db.models import User
 
 from ..helpers import get_db_session, get_user_projects, safe_error
 
@@ -44,23 +43,24 @@ def render_projects(user_id: int, user_role: str) -> None:
                     st.warning("Project Name, Study Area, and Location are required.")
                 else:
                     try:
+                        from backend.services.workflow_service import WorkflowError, create_project_record
+
                         with get_db_session() as db:
-                            p = Project(
+                            p = create_project_record(
+                                db,
                                 owner_id=user_id,
-                                name=name.strip(),
-                                study_area=study_area.strip(),
-                                location=location.strip(),
+                                name=name,
+                                study_area=study_area,
+                                location=location,
                                 target_crs=target_crs or "EPSG:32643",
-                                description=description.strip() or None,
-                                config_json={},
+                                description=description,
                             )
-                            db.add(p)
-                            db.commit()
-                            db.refresh(p)
                             st.session_state["selected_project_id"] = p.id
                             st.session_state["selected_run_id"] = None
-                        st.success(f"Created project '{name.strip()}' ({target_crs}).")
+                        st.success(f"Created project '{p.name}' ({p.target_crs}).")
                         st.rerun()
+                    except WorkflowError as exc:
+                        st.error(safe_error(exc))
                     except Exception as exc:
                         st.error(safe_error(exc))
 

@@ -183,6 +183,34 @@ export function App() {
     }
   };
 
+  const handleProjectCreated = (p: ProjectDTO) => {
+    setProjects((prev) => {
+      const next = [p, ...prev.filter((item) => item.id !== p.id)];
+      try {
+        localStorage.setItem("cadastral_ai_projects_cache", JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+    handleSelectProject(p);
+  };
+
+  const handleProjectDeleted = (id: number) => {
+    setProjects((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      try {
+        localStorage.setItem("cadastral_ai_projects_cache", JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      if (activeProject?.id === id) {
+        handleSelectProject(next[0] || null);
+      }
+      return next;
+    });
+  };
+
   const refreshProjects = async () => {
     try {
       const list = await api.listProjects();
@@ -824,8 +852,10 @@ export function App() {
               <Suspense fallback={<ModuleLoader label={`Loading ${activeNavLabel}...`} />}>
                 {tab === "dashboard" && (
                   <Dashboard
+                    projects={projects}
                     activeProject={activeProject}
                     onSelectProject={handleSelectProject}
+                    onProjectCreated={handleProjectCreated}
                     onNavigate={handleSelectNav}
                     onRefreshProjects={refreshProjects}
                   />
@@ -835,6 +865,8 @@ export function App() {
                     projects={projects}
                     activeProject={activeProject}
                     onSelectProject={handleSelectProject}
+                    onProjectCreated={handleProjectCreated}
+                    onProjectDeleted={handleProjectDeleted}
                     onRefreshProjects={refreshProjects}
                   />
                 )}

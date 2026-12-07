@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 import folium
+from folium.plugins import MeasureControl, MousePosition
 import streamlit as st
 from streamlit_folium import st_folium
 
@@ -42,14 +43,17 @@ BASEMAP_TILES = {
     "OpenStreetMap (Fast Standard)": {
         "tiles": "OpenStreetMap",
         "attr": "OpenStreetMap contributors",
+        "max_native": 19,
     },
     "CartoDB Positron (Ultra-Fast Light)": {
         "tiles": "CartoDB positron",
         "attr": "CartoDB & OpenStreetMap contributors",
+        "max_native": 19,
     },
     "Esri Satellite Imagery": {
         "tiles": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
         "attr": "Esri, Maxar, Earthstar Geographics",
+        "max_native": 18,
     },
 }
 
@@ -107,8 +111,8 @@ def _feature_lat_lon_row(feat: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "kind": props.get("kind") or props.get("category") or "POI",
         "address": props.get("address") or "",
         "source": props.get("source") or "",
-        "lat": round(lat, 6),
-        "lon": round(lon, 6),
+        "lat": round(lat, 7),
+        "lon": round(lon, 7),
     }
 
 
@@ -126,8 +130,8 @@ def _add_surroundings_to_map(fmap: folium.Map, lat: float, lon: float, radius_m:
 
     folium.Marker(
         location=[lat, lon],
-        tooltip=f"Current / Selected Location: {label}",
-        popup=folium.Popup(f"<b>Active Focus</b><br>{label}<br>({lat:.5f}, {lon:.5f})", max_width=280),
+        tooltip=f"Current / Selected Location: {label} ({lat:.7f}, {lon:.7f})",
+        popup=folium.Popup(f"<b>Active Focus</b><br>{label}<br>({lat:.7f}, {lon:.7f})", max_width=280),
         icon=folium.Icon(color="purple", icon="crosshairs", prefix="fa"),
     ).add_to(fmap)
 
@@ -245,7 +249,7 @@ def render_map_workspace(user_id: int, user_role: str) -> None:
         focus_mode = b3.radio("Map Center Mode", view_modes, index=view_modes.index(default_mode), horizontal=True)
         st.session_state["map_focus_mode"] = focus_mode
 
-        st.caption(f"Explore Anchor: **{exp_label}** (`{exp_lat:.5f}, {exp_lon:.5f}`) — {len(st.session_state.get('explore_surroundings', []))} nearby features loaded.")
+        st.caption(f"Explore Anchor: **{exp_label}** (`{exp_lat:.7f}, {exp_lon:.7f}`) — {len(st.session_state.get('explore_surroundings', []))} nearby features loaded.")
 
     bundle: Dict[str, Any] = {}
     run_summary: Dict[str, Any] = {}
@@ -286,7 +290,7 @@ def render_map_workspace(user_id: int, user_role: str) -> None:
     map_col, hitl_col = st.columns([2.2, 1.0]) if selected_run_id else (st.container(), None)
 
     tile_cfg = BASEMAP_TILES[basemap_name]
-    center_lat, center_lon, zoom_start = exp_lat, exp_lon, 16
+    center_lat, center_lon, zoom_start = exp_lat, exp_lon, 17
     wgs_bounds = bundle.get("wgs84_bounds")
     if selected_run_id and st.session_state.get("map_focus_mode") == "Cadastral Run Overlay" and wgs_bounds:
         center_lat = (wgs_bounds[0][0] + wgs_bounds[1][0]) / 2.0
@@ -297,11 +301,33 @@ def render_map_workspace(user_id: int, user_role: str) -> None:
         fmap = folium.Map(
             location=[center_lat, center_lon],
             zoom_start=zoom_start,
-            tiles=tile_cfg["tiles"],
-            attr=tile_cfg["attr"],
+            max_zoom=22,
+            tiles=None,
             control_scale=True,
             prefer_canvas=True,
         )
+        folium.TileLayer(
+            tiles=tile_cfg["tiles"],
+            attr=tile_cfg["attr"],
+            name=basemap_name,
+            max_zoom=22,
+            max_native_zoom=tile_cfg["max_native"],
+            detect_retina=True,
+        ).add_to(fmap)
+        MousePosition(
+            position="bottomleft",
+            separator=" | Lon: ",
+            prefix="Lat: ",
+            num_digits=7,
+            empty_string="Move cursor for 7-decimal (cm) coordinates",
+        ).add_to(fmap)
+        MeasureControl(
+            position="topleft",
+            primary_length_unit="meters",
+            secondary_length_unit="centimeters",
+            primary_area_unit="sqmeters",
+            secondary_area_unit="hectares",
+        ).add_to(fmap)
 
         surroundings = st.session_state.get("explore_surroundings", [])
         if st.session_state.get("map_focus_mode") == "Explore Location" or not selected_run_id:
@@ -338,8 +364,8 @@ def render_map_workspace(user_id: int, user_role: str) -> None:
                     name="Final Extracted Parcels",
                     style_function=lambda feat: _style_for_state(feat["properties"].get("boundary_state", "ai_detected"), 0.28),
                     tooltip=folium.GeoJsonTooltip(
-                        fields=["parcel_code", "boundary_state", "land_class", "area_sqm"],
-                        aliases=["Parcel:", "State:", "Class:", "Area (m²):"],
+                        fields=["parcel_code", "boundary_state", "land_class", "area_sqm", "perimeter_m", "centroid_lat", "centroid_lon"],
+                        aliases=["Parcel:", "State:", "Class:", "Area (m²):", "Perimeter (m):", "Centroid Lat:", "Centroid Lon:"],
                     ),
                 ).add_to(fmap)
 
@@ -374,15 +400,17 @@ def render_map_workspace(user_id: int, user_role: str) -> None:
             clk = map_event["last_clicked"]
             clat, clon = float(clk["lat"]), float(clk["lng"])
             last_coord = st.session_state.get("_last_reverse_coord")
-            if last_coord != (round(clat, 5), round(clon, 5)):
-                st.session_state["_last_reverse_coord"] = (round(clat, 5), round(clon, 5))
+            if last_coord != (round(clat, 7), round(clon, 7)):
+                st.session_state["_last_reverse_coord"] = (round(clat, 7), round(clon, 7))
                 try:
                     rev = run_async(reverse_geocode_geoapify(clat, clon))
                     rev_lbl = rev.get("formatted") or rev.get("label")
                     if rev_lbl:
-                        st.session_state["_last_reverse_label"] = f"{rev_lbl} ({clat:.5f}, {clon:.5f})"
+                        st.session_state["_last_reverse_label"] = f"{rev_lbl} ({clat:.7f}, {clon:.7f})"
+                    else:
+                        st.session_state["_last_reverse_label"] = f"{clat:.7f}, {clon:.7f}"
                 except Exception:
-                    st.session_state["_last_reverse_label"] = f"{clat:.5f}, {clon:.5f}"
+                    st.session_state["_last_reverse_label"] = f"{clat:.7f}, {clon:.7f}"
             if st.session_state.get("_last_reverse_label"):
                 st.caption(f"Last Map Click: {st.session_state['_last_reverse_label']}")
 
@@ -401,9 +429,11 @@ def render_map_workspace(user_id: int, user_role: str) -> None:
             sel_code = st.selectbox("Select Parcel", codes, key="hitl_parcel_code")
             cur = next(p for p in parcel_rows if p["parcel_code"] == sel_code)
 
-            st.metric("Area (m²)", f"{cur['area_sqm']:.2f}")
+            mc1, mc2 = st.columns(2)
+            mc1.metric("Area (m²)", f"{cur['area_sqm']:.3f}")
+            mc2.metric("Perimeter (m)", f"{cur['perimeter_m']:.3f}")
             st.write(f"**Block:** `{cur['block_code'] or '-'}` | **Class:** `{cur['land_class'] or '-'}`")
-            st.write(f"**State:** `{cur['boundary_state']}` | **Conf:** `{cur['confidence_score'] or 0:.2f}`")
+            st.write(f"**State:** `{cur['boundary_state']}` | **Conf:** `{cur['confidence_score'] or 0:.3f}`")
 
             notes_val = st.text_area("Field Verification Notes", value=cur["notes"], key=f"notes_{selected_run_id}_{sel_code}")
 

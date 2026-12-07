@@ -481,9 +481,12 @@ def build_leaflet_geojson_bundle(run_id: int, db) -> Dict[str, Any]:
     # Parcels Final (AI + Manually Verified + Occluded states)
     final_features = []
     for p in db.query(ParcelFinal).filter(ParcelFinal.run_id == run_id).all():
-        g = _to_wgs84(db_to_geom(p.geom))
+        proj_geom = db_to_geom(p.geom)
+        g = _to_wgs84(proj_geom)
         if g is None:
             continue
+        proj_c = proj_geom.centroid if proj_geom is not None else None
+        wgs_c = g.centroid
         final_features.append(
             {
                 "type": "Feature",
@@ -494,9 +497,13 @@ def build_leaflet_geojson_bundle(run_id: int, db) -> Dict[str, Any]:
                     "block_code": p.block_code,
                     "boundary_state": p.boundary_state,
                     "land_class": p.land_class,
-                    "area_sqm": p.area_sqm,
-                    "perimeter_m": p.perimeter_m,
-                    "confidence_score": p.confidence_score,
+                    "area_sqm": round(float(p.area_sqm), 3) if p.area_sqm is not None else None,
+                    "perimeter_m": round(float(p.perimeter_m), 3) if p.perimeter_m is not None else None,
+                    "confidence_score": round(float(p.confidence_score), 4) if p.confidence_score is not None else None,
+                    "centroid_lat": round(float(wgs_c.y), 7),
+                    "centroid_lon": round(float(wgs_c.x), 7),
+                    "metric_centroid_x": round(float(proj_c.x), 3) if proj_c is not None else None,
+                    "metric_centroid_y": round(float(proj_c.y), 3) if proj_c is not None else None,
                     "requires_field_verification": p.requires_field_verification,
                     "is_occluded": p.is_occluded,
                     "notes": p.notes,

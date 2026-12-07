@@ -20,15 +20,19 @@ import { api } from "../services/api";
 import { ProjectDTO } from "../types";
 
 interface Props {
+  projects?: ProjectDTO[];
   activeProject: ProjectDTO | null;
   onSelectProject: (p: ProjectDTO) => void;
+  onProjectCreated?: (p: ProjectDTO) => void;
   onNavigate: (tab: string) => void;
   onRefreshProjects: () => void;
 }
 
 export const Dashboard: React.FC<Props> = ({
+  projects = [],
   activeProject,
   onSelectProject,
+  onProjectCreated,
   onNavigate,
   onRefreshProjects,
 }) => {
@@ -53,13 +57,22 @@ export const Dashboard: React.FC<Props> = ({
     setBusy(true);
     setMsg(null);
     try {
-      const proj = await api.createProject({
-        name: "Synthetic Urban Ward Test (SYNTHETIC_TEST_ONLY)",
-        study_area: "Thandavapura Demo Block",
-        location: "Mysuru, Karnataka (EPSG:32643)",
-        target_crs: "EPSG:32643",
-        description: "Auto-created synthetic benchmark project for end-to-end verification.",
-      });
+      const demoName = "Synthetic Urban Ward Test (SYNTHETIC_TEST_ONLY)";
+      const existing = projects.find(
+        (p) => p.name.trim().toLowerCase() === demoName.toLowerCase()
+      );
+      const proj =
+        existing ||
+        (await api.createProject({
+          name: demoName,
+          study_area: "Thandavapura Demo Block",
+          location: "Mysuru, Karnataka (EPSG:32643)",
+          target_crs: "EPSG:32643",
+          description: "Auto-created synthetic benchmark project for end-to-end verification.",
+        }));
+      if (!existing && onProjectCreated) {
+        onProjectCreated(proj);
+      }
       const syn = await api.loadSynthetic(proj.id, 42);
       const byKind: Record<string, number> = {};
       for (const d of syn.datasets) byKind[d.dataset_kind] = d.id;

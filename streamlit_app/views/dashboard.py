@@ -96,6 +96,7 @@ def render_dashboard(user_id: int, user_role: str) -> None:
                 from backend.services.workflow_service import (
                     attach_synthetic_bundle,
                     create_and_execute_pipeline_run_sync,
+                    create_project_record,
                 )
 
                 with get_db_session() as db:
@@ -103,19 +104,24 @@ def render_dashboard(user_id: int, user_role: str) -> None:
                     if not user:
                         st.error("Active user session missing.")
                         return
+                    demo_name = "Karnataka Demo Survey (Synthetic)"
                     project = db.query(Project).filter(Project.id == st.session_state.get("selected_project_id")).first()
                     if project is None:
-                        project = Project(
+                        project = (
+                            db.query(Project)
+                            .filter(Project.owner_id == user.id, Project.name == demo_name)
+                            .first()
+                        )
+                    if project is None:
+                        project = create_project_record(
+                            db,
                             owner_id=user.id,
-                            name="Karnataka Demo Survey (Synthetic)",
+                            name=demo_name,
                             study_area="Thandavapura Urban Block",
                             location="Mysuru Region, Karnataka",
                             target_crs="EPSG:32643",
-                            description="Auto-created from Streamlit Pure-Python workspace demo.",
+                            description="Auto-created synthetic benchmark project for end-to-end demo.",
                         )
-                        db.add(project)
-                        db.commit()
-                        db.refresh(project)
 
                     bundle = attach_synthetic_bundle(db, project=project, seed=seed)
                     ds_by_kind = {d["dataset_kind"]: d["id"] for d in bundle["datasets"]}

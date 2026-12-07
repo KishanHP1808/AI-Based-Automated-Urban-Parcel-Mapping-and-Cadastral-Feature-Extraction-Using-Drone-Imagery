@@ -118,7 +118,7 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
 
     loadSurroundingsFor(userLocation, controller.signal);
 
-    requestBrowserLocation(false, 5000)
+    requestBrowserLocation(true, 9000)
       .then((gpsLoc) => {
         if (!mounted) return;
         setUserLocation(gpsLoc);
@@ -159,8 +159,8 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
       setFlyToLocationKey((k) => k + 1);
       await loadSurroundingsFor(gpsLoc);
       setStatusMsg(
-        `Centered on current location (${gpsLoc.lat.toFixed(5)}, ${gpsLoc.lon.toFixed(5)})${
-          gpsLoc.accuracy_m ? ` • ±${gpsLoc.accuracy_m}m` : ""
+        `Centered on high-accuracy GPS (${gpsLoc.lat.toFixed(7)}, ${gpsLoc.lon.toFixed(7)})${
+          gpsLoc.accuracy_m != null ? ` • ±${gpsLoc.accuracy_m}m` : ""
         }.`
       );
     } catch (e: any) {
@@ -391,7 +391,7 @@ export const MapWorkspace: React.FC<Props> = ({ activeProject, activeRun, onSele
                   {surrStats?.placeLabel || userLocation.label || "Current Location Surroundings"}
                 </span>
                 <span className="hidden sm:inline font-mono text-[11px] text-[#C9C1B1]">
-                  ({userLocation.lat.toFixed(4)}, {userLocation.lon.toFixed(4)})
+                  ({userLocation.lat.toFixed(7)}, {userLocation.lon.toFixed(7)}{userLocation.accuracy_m != null ? ` • ±${userLocation.accuracy_m}m` : ""})
                 </span>
               </div>
               <p className="text-[11px] text-[#C9C1B1] mt-0.5">

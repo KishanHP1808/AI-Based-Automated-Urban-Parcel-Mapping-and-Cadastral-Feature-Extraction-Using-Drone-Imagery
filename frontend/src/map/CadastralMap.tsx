@@ -160,7 +160,7 @@ function buildBasemapOptions(maptilerAvailable: boolean, token: string | null): 
       description: "Fast Direct Satellite: Esri World Imagery",
       kind: "tile",
       url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-      options: { maxZoom: 22, maxNativeZoom: 18, keepBuffer: 2, updateWhenZooming: false, attribution: "Esri World Imagery" },
+      options: { maxZoom: 22, maxNativeZoom: 18, keepBuffer: 2, updateWhenZooming: false, detectRetina: true, attribution: "Esri World Imagery" },
     },
     {
       id: "osm",
@@ -168,7 +168,7 @@ function buildBasemapOptions(maptilerAvailable: boolean, token: string | null): 
       description: "Fast Streets & Surroundings: OpenStreetMap",
       kind: "tile",
       url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-      options: { maxZoom: 22, maxNativeZoom: 19, keepBuffer: 2, updateWhenZooming: false, attribution: "OpenStreetMap" },
+      options: { maxZoom: 22, maxNativeZoom: 19, keepBuffer: 2, updateWhenZooming: false, detectRetina: true, attribution: "OpenStreetMap" },
     },
     {
       id: "local",
@@ -178,6 +178,27 @@ function buildBasemapOptions(maptilerAvailable: boolean, token: string | null): 
     }
   );
   return options;
+}
+
+function computeSphericalAreaSqm(latlngs: L.LatLng[]): number {
+  if (latlngs.length < 3) return 0;
+  const R = 6378137;
+  let area = 0;
+  for (let i = 0; i < latlngs.length; i++) {
+    const p1 = latlngs[i];
+    const p2 = latlngs[(i + 1) % latlngs.length];
+    const lon1 = (p1.lng * Math.PI) / 180;
+    const lat1 = (p1.lat * Math.PI) / 180;
+    const lon2 = (p2.lng * Math.PI) / 180;
+    const lat2 = (p2.lat * Math.PI) / 180;
+    area += (lon2 - lon1) * (2 + Math.sin(lat1) + Math.sin(lat2));
+  }
+  return Math.abs((area * R * R) / 2);
+}
+
+function formatApproxGsd(latDeg: number, zoom: number): string {
+  const mPerPx = (156543.03392 * Math.cos((latDeg * Math.PI) / 180)) / Math.pow(2, zoom);
+  return mPerPx < 1 ? `${(mPerPx * 100).toFixed(1)} cm/px` : `${mPerPx.toFixed(2)} m/px`;
 }
 
 function confidenceColor(score: number): string {
@@ -216,6 +237,8 @@ export const CadastralMap: React.FC<Props> = ({
   const coordsTextRef = useRef<HTMLSpanElement | null>(null);
   const sourceCrsRef = useRef<string | undefined>(undefined);
   sourceCrsRef.current = mapBundle?.source_crs;
+  const userLocationRef = useRef<GeoPointLocation | null | undefined>(userLocation);
+  userLocationRef.current = userLocation;
 
   const callbacksRef = useRef({
     onSelectParcel,
@@ -255,6 +278,8 @@ export const CadastralMap: React.FC<Props> = ({
     typeof navigator !== "undefined" && !navigator.onLine ? "local" : "osm"
   );
   const [basemapNotice, setBasemapNotice] = useState<string | null>(null);
+  const [measureReadout, setMeasureReadout] = useState<string | null>(null);
+  const measureLayerRef = useRef<L.Layer | null>(null);
 
   const token = getToken();
   const availableBasemaps = useMemo(
@@ -286,11 +311,16 @@ export const CadastralMap: React.FC<Props> = ({
     const initialLoc = userLocation || getInitialFastLocation();
     const map = L.map(containerRef.current, {
       center: [initialLoc.lat, initialLoc.lon],
-      zoom: 16,
+      zoom: initialLoc.accuracy_m && initialLoc.accuracy_m <= 50 ? 18 : 16,
       minZoom: 1,
       maxZoom: 22,
+      zoomSnap: 0.25,
+      zoomDelta: 0.5,
+      wheelPxPerZoomLevel: 90,
       preferCanvas: true,
     });
+
+    L.control.scale({ metric: true, imperial: false, maxWidth: 160, position: "bottomright" }).addTo(map);
 
     map.pm.addControls({
       position: "topleft",
@@ -313,12 +343,21 @@ export const CadastralMap: React.FC<Props> = ({
     const flushCoords = () => {
       coordRaf = 0;
       if (!pendingLatLng || !coordsTextRef.current) return;
-      const crsSuffix = sourceCrsRef.current ? ` • Native CRS: ${sourceCrsRef.current}` : "";
-      coordsTextRef.current.textContent = `Lat: ${pendingLatLng.lat.toFixed(6)} | Lon: ${pendingLatLng.lng.toFixed(6)} (WGS84)${crsSuffix}`;
+      const z = map.getZoom();
+      const gsd = formatApproxGsd(pendingLatLng.lat, z);
+      const locAcc = userLocationRef.current?.accuracy_m;
+      const accSuffix = locAcc && locAcc > 0 ? ` • GPS ±${locAcc}m` : "";
+      const crsSuffix = sourceCrsRef.current ? ` • ${sourceCrsRef.current}` : "";
+      coordsTextRef.current.textContent = `Lat: ${pendingLatLng.lat.toFixed(7)} | Lon: ${pendingLatLng.lng.toFixed(7)} (WGS84) • z${z.toFixed(1)} (~${gsd})${accSuffix}${crsSuffix}`;
     };
     map.on("mousemove", (e: L.LeafletMouseEvent) => {
       pendingLatLng = e.latlng;
       if (!coordRaf) {
+        coordRaf = requestAnimationFrame(flushCoords);
+      }
+    });
+    map.on("zoomend", () => {
+      if (pendingLatLng && !coordRaf) {
         coordRaf = requestAnimationFrame(flushCoords);
       }
     });
@@ -430,6 +469,28 @@ export const CadastralMap: React.FC<Props> = ({
         const gj = e.layer.toGeoJSON();
         map.removeLayer(e.layer);
         onSplitLineDrawn(gj.geometry);
+        return;
+      }
+      if (measureLayerRef.current && map.hasLayer(measureLayerRef.current)) {
+        map.removeLayer(measureLayerRef.current);
+      }
+      measureLayerRef.current = e.layer;
+      if (e.shape === "Line" && typeof e.layer.getLatLngs === "function") {
+        const pts: L.LatLng[] = e.layer.getLatLngs().flat(Infinity);
+        let dist = 0;
+        for (let i = 1; i < pts.length; i++) {
+          dist += map.distance(pts[i - 1], pts[i]);
+        }
+        setMeasureReadout(`Measured Line: ${dist.toFixed(2)} m (${pts.length} vertices)`);
+      } else if (e.shape === "Polygon" && typeof e.layer.getLatLngs === "function") {
+        const raw = e.layer.getLatLngs();
+        const ring: L.LatLng[] = Array.isArray(raw[0]) ? raw[0] : raw;
+        let perim = 0;
+        for (let i = 0; i < ring.length; i++) {
+          perim += map.distance(ring[i], ring[(i + 1) % ring.length]);
+        }
+        const area = computeSphericalAreaSqm(ring);
+        setMeasureReadout(`Measured Polygon: ${area.toFixed(2)} m² • Perimeter: ${perim.toFixed(2)} m`);
       }
     };
 
@@ -446,7 +507,8 @@ export const CadastralMap: React.FC<Props> = ({
     const map = mapRef.current;
     if (!map || !userLocation) return;
     if (!mapBundle?.wgs84_bounds || flyToLocationKey > 0) {
-      map.setView([userLocation.lat, userLocation.lon], 16, { animate: flyToLocationKey > 0 });
+      const targetZoom = userLocation.accuracy_m && userLocation.accuracy_m <= 50 ? 18 : 17;
+      map.setView([userLocation.lat, userLocation.lon], targetZoom, { animate: flyToLocationKey > 0 });
     }
   }, [userLocation?.lat, userLocation?.lon, flyToLocationKey, Boolean(mapBundle?.wgs84_bounds)]);
 
@@ -523,18 +585,29 @@ export const CadastralMap: React.FC<Props> = ({
     }
 
     if (userLocation) {
+      if (userLocation.accuracy_m && userLocation.accuracy_m > 0) {
+        L.circle([userLocation.lat, userLocation.lon], {
+          radius: userLocation.accuracy_m,
+          color: "#a855f7",
+          weight: 1.2,
+          dashArray: "4, 4",
+          fillColor: "#a855f7",
+          fillOpacity: 0.08,
+          pmIgnore: true,
+        } as any).addTo(grp);
+      }
       L.circleMarker([userLocation.lat, userLocation.lon], {
-        radius: 8,
+        radius: 7,
         color: "#ffffff",
         weight: 2.5,
         fillColor: "#8B45F7",
-        fillOpacity: 0.95,
+        fillOpacity: 0.98,
         pmIgnore: true,
       } as any)
         .bindTooltip(
           `Current Location${userLocation.label ? `: ${userLocation.label}` : ""} (${userLocation.lat.toFixed(
-            5
-          )}, ${userLocation.lon.toFixed(5)})`,
+            7
+          )}, ${userLocation.lon.toFixed(7)})${userLocation.accuracy_m ? ` • ±${userLocation.accuracy_m}m` : ""}`,
           { sticky: true }
         )
         .addTo(grp);
@@ -635,8 +708,10 @@ export const CadastralMap: React.FC<Props> = ({
         style: (feat) => styleParcelFeature(feat),
         onEachFeature: (feat, lyr) => {
           const props = feat.properties || {};
+          const areaStr = typeof props.area_sqm === "number" ? props.area_sqm.toFixed(2) : props.area_sqm;
+          const perimStr = typeof props.perimeter_m === "number" ? `${props.perimeter_m.toFixed(2)} m` : "";
           lyr.bindTooltip(
-            `${props.parcel_code} | ${props.boundary_state} | ${props.area_sqm} m²`,
+            `${props.parcel_code} | ${props.boundary_state} | ${areaStr} m²${perimStr ? ` • ${perimStr}` : ""}`,
             { sticky: true }
           );
           lyr.on("click", (ev) => {
@@ -804,11 +879,32 @@ export const CadastralMap: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Bottom-left coordinate readout */}
-      <div className="absolute bottom-3 left-3 z-[1000] rounded-lg bg-[#182922]/92 backdrop-blur-md px-3 py-1.5 text-[11px] font-mono text-[#E9E2D3] border border-[#E9E2D3]/20 shadow">
-        <span ref={coordsTextRef}>
-          Move cursor over map{mapBundle?.source_crs ? ` • Native CRS: ${mapBundle.source_crs}` : ""}
-        </span>
+      {/* Bottom-left coordinate & measurement readout */}
+      <div className="absolute bottom-3 left-3 z-[1000] flex flex-col gap-1.5 max-w-[calc(100%-8rem)]">
+        {measureReadout && (
+          <div className="inline-flex items-center gap-2 rounded-lg bg-[#2d1e4a]/95 border border-[#C49BFF]/60 px-2.5 py-1 text-[11px] font-mono text-[#FAF7F1] shadow-lg backdrop-blur-md">
+            <span>{measureReadout}</span>
+            <button
+              type="button"
+              onClick={() => {
+                if (measureLayerRef.current && mapRef.current?.hasLayer(measureLayerRef.current)) {
+                  mapRef.current.removeLayer(measureLayerRef.current);
+                  measureLayerRef.current = null;
+                }
+                setMeasureReadout(null);
+              }}
+              className="text-[#C49BFF] hover:text-white"
+              aria-label="Clear measurement"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+        <div className="rounded-lg bg-[#182922]/92 backdrop-blur-md px-3 py-1.5 text-[11px] font-mono text-[#E9E2D3] border border-[#E9E2D3]/20 shadow">
+          <span ref={coordsTextRef}>
+            Move cursor for 7-decimal (cm) coordinates{mapBundle?.source_crs ? ` • CRS: ${mapBundle.source_crs}` : ""}
+          </span>
+        </div>
       </div>
     </div>
   );

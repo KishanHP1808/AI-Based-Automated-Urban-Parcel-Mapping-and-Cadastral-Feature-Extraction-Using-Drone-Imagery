@@ -89,6 +89,7 @@ export const GoogleMapsView: React.FC<Props> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const coordsTextRef = useRef<HTMLSpanElement | null>(null);
   const mapRef = useRef<any>(null);
   const dataLayersRef = useRef<any[]>([]);
   const userMarkerRef = useRef<any>(null);
@@ -132,11 +133,19 @@ export const GoogleMapsView: React.FC<Props> = ({
       const loc = userLocation || getInitialFastLocation();
       const map = new gmaps.Map(containerRef.current, {
         center: { lat: loc.lat, lng: loc.lon },
-        zoom: 16,
+        zoom: loc.accuracy_m && loc.accuracy_m <= 50 ? 18 : 17,
+        maxZoom: 22,
         mapTypeId: mapType,
+        scaleControl: true,
         streetViewControl: false,
         mapTypeControl: false,
         fullscreenControl: false,
+      });
+
+      map.addListener("mousemove", (ev: any) => {
+        if (coordsTextRef.current && ev?.latLng) {
+          coordsTextRef.current.textContent = `Lat: ${ev.latLng.lat().toFixed(7)} | Lon: ${ev.latLng.lng().toFixed(7)} (WGS84) • z${map.getZoom() ?? 17}`;
+        }
       });
 
       if (searchInputRef.current && gmaps.places?.Autocomplete) {
@@ -351,6 +360,10 @@ export const GoogleMapsView: React.FC<Props> = ({
             )}
           </div>
         )}
+      </div>
+
+      <div className="absolute bottom-3 left-3 z-10 rounded-lg bg-[#182922]/92 backdrop-blur-md px-3 py-1 text-[11px] font-mono text-[#E9E2D3] border border-[#E9E2D3]/20 shadow">
+        <span ref={coordsTextRef}>Move cursor for 7-decimal (cm) coordinates</span>
       </div>
     </div>
   );

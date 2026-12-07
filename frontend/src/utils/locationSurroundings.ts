@@ -66,8 +66,8 @@ export function saveLastLocation(loc: GeoPointLocation): void {
     window.localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
-        lat: Number(loc.lat.toFixed(6)),
-        lon: Number(loc.lon.toFixed(6)),
+        lat: Number(loc.lat.toFixed(7)),
+        lon: Number(loc.lon.toFixed(7)),
         accuracy_m: loc.accuracy_m,
         label: loc.label,
         ts: Date.now(),
@@ -78,7 +78,7 @@ export function saveLastLocation(loc: GeoPointLocation): void {
   }
 }
 
-export function requestBrowserLocation(highAccuracy = false, timeoutMs = 6000): Promise<GeoPointLocation> {
+export function requestBrowserLocation(highAccuracy = true, timeoutMs = 10000): Promise<GeoPointLocation> {
   return new Promise((resolve, reject) => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       reject(new Error("Browser geolocation is unavailable in this environment."));
@@ -86,10 +86,12 @@ export function requestBrowserLocation(highAccuracy = false, timeoutMs = 6000): 
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        const rawAcc = pos.coords.accuracy;
+        const acc = typeof rawAcc === "number" && Number.isFinite(rawAcc) ? Number(rawAcc.toFixed(2)) : undefined;
         const loc: GeoPointLocation = {
-          lat: pos.coords.latitude,
-          lon: pos.coords.longitude,
-          accuracy_m: Math.round(pos.coords.accuracy || 0),
+          lat: Number(pos.coords.latitude.toFixed(7)),
+          lon: Number(pos.coords.longitude.toFixed(7)),
+          accuracy_m: acc,
           source: "gps",
         };
         saveLastLocation(loc);
@@ -101,7 +103,7 @@ export function requestBrowserLocation(highAccuracy = false, timeoutMs = 6000): 
       {
         enableHighAccuracy: highAccuracy,
         timeout: timeoutMs,
-        maximumAge: highAccuracy ? 0 : 120000,
+        maximumAge: highAccuracy ? 0 : 30000,
       }
     );
   });
@@ -111,7 +113,7 @@ export function buildSurveyRadiusCircle(lat: number, lon: number, radiusMeters =
   const coords: number[][] = [];
   const earthR = 6378137;
   const latRad = (lat * Math.PI) / 180;
-  for (let deg = 0; deg <= 360; deg += 10) {
+  for (let deg = 0; deg <= 360; deg += 5) {
     const theta = (deg * Math.PI) / 180;
     const dLat = (radiusMeters * Math.sin(theta)) / earthR;
     const dLon = (radiusMeters * Math.cos(theta)) / (earthR * Math.cos(latRad));
@@ -170,8 +172,8 @@ export async function reverseGeocodeLabel(
   }
   try {
     const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
-      lat.toFixed(5)
-    )}&lon=${encodeURIComponent(lon.toFixed(5))}&zoom=16`;
+      lat.toFixed(7)
+    )}&lon=${encodeURIComponent(lon.toFixed(7))}&zoom=18`;
     const res = await fetch(url, {
       signal,
       headers: { Accept: "application/json" },
@@ -242,7 +244,7 @@ export async function fetchLocalSurroundings(
   radiusMeters = 380,
   externalSignal?: AbortSignal
 ): Promise<SurroundingsBundle> {
-  const cacheKey = `${center.lat.toFixed(3)},${center.lon.toFixed(3)},${radiusMeters}`;
+  const cacheKey = `${center.lat.toFixed(5)},${center.lon.toFixed(5)},${radiusMeters}`;
   const cached = surroundingsCache.get(cacheKey);
   if (cached) {
     return {

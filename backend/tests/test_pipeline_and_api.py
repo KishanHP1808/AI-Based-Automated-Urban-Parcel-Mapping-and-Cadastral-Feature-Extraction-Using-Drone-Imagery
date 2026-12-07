@@ -164,7 +164,14 @@ def test_fastapi_end_to_end_workflow():
         assert r_hw.status_code == 200
         assert len(r_hw.json()["boundary_states"]) == 5
 
-        # 3. Create project
+        # 3. Create project (with blank + duplicate validation)
+        r_blank = client.post(
+            "/api/projects",
+            json={"name": "   ", "study_area": "Thandavapura", "location": "Mysuru", "target_crs": "EPSG:32643"},
+            headers=headers,
+        )
+        assert r_blank.status_code == 400
+
         r_proj = client.post(
             "/api/projects",
             json={"name": "VTU Ward-12 Pilot", "study_area": "Thandavapura", "location": "Mysuru, Karnataka", "target_crs": "EPSG:32643"},
@@ -172,6 +179,17 @@ def test_fastapi_end_to_end_workflow():
         )
         assert r_proj.status_code == 200
         pid = r_proj.json()["id"]
+
+        r_dup = client.post(
+            "/api/projects",
+            json={"name": "VTU Ward-12 Pilot", "study_area": "Thandavapura", "location": "Mysuru", "target_crs": "EPSG:32643"},
+            headers=headers,
+        )
+        assert r_dup.status_code == 409
+
+        r_list = client.get("/api/projects", headers=headers)
+        assert r_list.status_code == 200
+        assert any(p["id"] == pid and p["name"] == "VTU Ward-12 Pilot" for p in r_list.json())
 
         # 4. Load SYNTHETIC_TEST_ONLY bundle
         r_syn = client.post(f"/api/projects/{pid}/load-synthetic", headers=headers)
