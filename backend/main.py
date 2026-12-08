@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import text
 
 from .api import auth, datasets, experiments_reports, integrations, jobs, map_edits, projects
-from .db.database import SessionLocal, engine, init_db
+from .db.database import IS_POSTGRES, SessionLocal, engine, init_db
 from .services.auth_service import ensure_seed_user
 from .services.integrations_service import close_async_http_client, get_all_integrations_status
 from .services.pipeline_service import shutdown_pipeline_executor
@@ -23,6 +23,9 @@ from .settings import settings
 logger = logging.getLogger(__name__)
 logging.getLogger("pyogrio").setLevel(logging.WARNING)
 logging.getLogger("fiona").setLevel(logging.WARNING)
+# Prevent outbound HTTP URLs with provider query keys (?key=...) from appearing in runtime logs
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 @asynccontextmanager
@@ -81,15 +84,36 @@ app.include_router(integrations.router)
 
 
 @app.get("/health")
+@app.get("/api/health")
 def health():
     return {"status": "ok", "app": settings.APP_NAME, "env": settings.APP_ENV}
 
 
 @app.get("/health/ready")
+@app.get("/api/health/ready")
 def health_ready():
     with engine.connect() as conn:
         conn.execute(text("SELECT 1"))
-    return {"status": "ready", "app": settings.APP_NAME, "env": settings.APP_ENV}
+
+    upload_writable = False
+    try:
+        settings.ensure_directories()
+        probe = Path(settings.UPLOAD_DIR) / ".health_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        upload_writable = True
+    except Exception:
+        upload_writable = False
+
+    return {
+        "status": "ready" if upload_writable else "degraded",
+        "app": settings.APP_NAME,
+        "env": settings.APP_ENV,
+        "database_ok": True,
+        "database_backend": "postgres_postgis" if IS_POSTGRES else "sqlite_fallback",
+        "upload_dir_writable": upload_writable,
+        "serverless_ephemeral": bool(settings.is_vercel and not IS_POSTGRES),
+    }
 
 
 def _mount_frontend_dist(application: FastAPI) -> None:

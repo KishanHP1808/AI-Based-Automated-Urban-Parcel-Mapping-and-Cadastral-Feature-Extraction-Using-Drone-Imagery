@@ -16,6 +16,7 @@ from ..db.database import IS_POSTGRES, get_db
 from ..db.models import User
 from ..services.auth_service import (
     create_access_token,
+    ensure_seed_user,
     get_account_and_device_history,
     get_current_user,
     hash_password,
@@ -30,6 +31,8 @@ from ..services.auth_service import (
 from ..services.firebase_service import (
     firebase_sign_in,
     firebase_sign_up,
+    firebase_verify_id_token,
+    is_firebase_auth_configured,
     is_firebase_ready,
     validate_firebase_config,
 )
@@ -55,6 +58,10 @@ class RegisterRequest(DeviceContextMixin):
 class LoginRequest(DeviceContextMixin):
     email: EmailStr
     password: str
+
+
+class FirebaseExchangeRequest(DeviceContextMixin):
+    id_token: str
 
 
 class AutoLoginRequest(BaseModel):
@@ -114,7 +121,7 @@ def _complete_auth_response(
         firebase_uid=firebase_uid,
         success=True,
     )
-    token = create_access_token(user.id, user.email)
+    token = create_access_token(user.id, user.email, full_name=user.full_name, role=user.role)
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -140,54 +147,102 @@ def _authenticate_credentials(
     remember_device: bool = True,
 ) -> dict:
     email_norm = email.strip().lower()
+    if db.query(User.id).first() is None:
+        ensure_seed_user(db)
+
+    local_user = db.query(User).filter(func.lower(User.email) == email_norm).first()
+
     if settings.FIREBASE_ENABLED:
         _ensure_firebase_valid_or_503()
-        fb = firebase_sign_in(email_norm, password)
-        user = sync_or_get_local_user(db, fb["email"], fb["full_name"])
+        try:
+            fb = firebase_sign_in(email_norm, password)
+            user = sync_or_get_local_user(
+                db, fb["email"], fb["full_name"], password_for_local_cache=password
+            )
+            return _complete_auth_response(
+                db,
+                user,
+                event_type="login",
+                auth_backend="firebase",
+                request=request,
+                device_id=device_id,
+                device_name=device_name,
+                platform=platform,
+                browser=browser,
+                remember_device=remember_device,
+                firebase_uid=fb["firebase_uid"],
+            )
+        except HTTPException as fb_exc:
+            # Seamless fallback: unless Firebase explicitly disabled or rate-limited the account,
+            # allow verified local credentials (e.g. seeded analyst or Email Enumeration Protection) smoothly.
+            can_fallback = fb_exc.status_code not in {403, 429}
+            if can_fallback and local_user and verify_password(password, local_user.hashed_password):
+                return _complete_auth_response(
+                    db,
+                    local_user,
+                    event_type="login",
+                    auth_backend="local_db",
+                    request=request,
+                    device_id=device_id,
+                    device_name=device_name,
+                    platform=platform,
+                    browser=browser,
+                    remember_device=remember_device,
+                )
+            raise
+
+    if local_user and verify_password(password, local_user.hashed_password):
         return _complete_auth_response(
             db,
-            user,
+            local_user,
             event_type="login",
-            auth_backend="firebase",
+            auth_backend="local_db",
             request=request,
             device_id=device_id,
             device_name=device_name,
             platform=platform,
             browser=browser,
             remember_device=remember_device,
-            firebase_uid=fb["firebase_uid"],
         )
 
-    user = db.query(User).filter(func.lower(User.email) == email_norm).first()
-    if not user or not verify_password(password, user.hashed_password):
-        if user:
-            record_device_and_history(
+    # Automatic fallback to Firebase Identity Toolkit when local DB misses user (e.g. ephemeral /tmp)
+    if is_firebase_auth_configured():
+        try:
+            fb = firebase_sign_in(email_norm, password)
+            user = sync_or_get_local_user(
+                db, fb["email"], fb["full_name"], password_for_local_cache=password
+            )
+            return _complete_auth_response(
                 db,
                 user,
-                event_type="failed_login",
-                auth_backend="local_db",
+                event_type="login",
+                auth_backend="firebase",
                 request=request,
                 device_id=device_id,
                 device_name=device_name,
                 platform=platform,
                 browser=browser,
-                remember_device=False,
-                success=False,
+                remember_device=remember_device,
+                firebase_uid=fb["firebase_uid"],
             )
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect email or password.")
+        except HTTPException:
+            pass
 
-    return _complete_auth_response(
-        db,
-        user,
-        event_type="login",
-        auth_backend="local_db",
-        request=request,
-        device_id=device_id,
-        device_name=device_name,
-        platform=platform,
-        browser=browser,
-        remember_device=remember_device,
-    )
+    if local_user:
+        record_device_and_history(
+            db,
+            local_user,
+            event_type="failed_login",
+            auth_backend="local_db",
+            request=request,
+            device_id=device_id,
+            device_name=device_name,
+            platform=platform,
+            browser=browser,
+            remember_device=False,
+            success=False,
+        )
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect email or password.")
 
 
 @router.get("/api/auth/config")
@@ -209,7 +264,9 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
     if settings.FIREBASE_ENABLED:
         _ensure_firebase_valid_or_503()
         fb = firebase_sign_up(email_norm, req.password, req.full_name)
-        user = sync_or_get_local_user(db, fb["email"], fb["full_name"])
+        user = sync_or_get_local_user(
+            db, fb["email"], fb["full_name"], password_for_local_cache=req.password
+        )
         return _complete_auth_response(
             db,
             user,
@@ -246,6 +303,26 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
         platform=req.platform,
         browser=req.browser,
         remember_device=req.remember_device,
+    )
+
+
+@router.post("/api/auth/firebase-exchange")
+def firebase_exchange(req: FirebaseExchangeRequest, request: Request, db: Session = Depends(get_db)):
+    """Exchange a valid client-side Firebase ID token for an app JWT + device session."""
+    fb = firebase_verify_id_token(req.id_token)
+    user = sync_or_get_local_user(db, fb["email"], fb["full_name"])
+    return _complete_auth_response(
+        db,
+        user,
+        event_type="login",
+        auth_backend="firebase",
+        request=request,
+        device_id=req.device_id,
+        device_name=req.device_name,
+        platform=req.platform,
+        browser=req.browser,
+        remember_device=req.remember_device,
+        firebase_uid=fb["firebase_uid"],
     )
 
 

@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from shapely import make_valid
 from shapely.geometry import MultiPolygon, Polygon, mapping
@@ -87,10 +87,11 @@ def _serialize_run(r: ProcessingRun, include_stages: bool = False) -> Dict[str, 
 @router.get("/api/projects/{project_id}/runs")
 def list_runs(
     project_id: int,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    verify_project_access(project_id, current_user, db)
+    verify_project_access(project_id, current_user, db, request=request)
     runs = (
         db.query(ProcessingRun)
         .filter(ProcessingRun.project_id == project_id)
@@ -104,10 +105,11 @@ def list_runs(
 def start_run(
     project_id: int,
     req: RunCreateRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    project = verify_project_access(project_id, current_user, db)
+    project = verify_project_access(project_id, current_user, db, request=request)
     ortho = db.query(Dataset).filter(Dataset.id == req.orthophoto_dataset_id, Dataset.project_id == project_id).first()
     if not ortho:
         raise HTTPException(status_code=404, detail="Orthophoto dataset not found in this project.")

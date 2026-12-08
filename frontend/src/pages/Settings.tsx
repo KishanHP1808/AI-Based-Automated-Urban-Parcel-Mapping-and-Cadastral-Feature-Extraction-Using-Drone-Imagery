@@ -25,6 +25,7 @@ function statusPillClasses(status: string, valid: boolean | null): string {
 
 export const Settings: React.FC<{ user: any; onLogout: () => void }> = ({ user, onLogout }) => {
   const [sysInfo, setSysInfo] = useState<any>(null);
+  const [healthInfo, setHealthInfo] = useState<any>(null);
   const [integrations, setIntegrations] = useState<any>(null);
   const [validating, setValidating] = useState(false);
   const [integrationErr, setIntegrationErr] = useState<string | null>(null);
@@ -62,6 +63,7 @@ export const Settings: React.FC<{ user: any; onLogout: () => void }> = ({ user, 
 
   useEffect(() => {
     api.systemHardware().then(setSysInfo).catch(() => {});
+    api.healthReady().then(setHealthInfo).catch(() => {});
     api
       .getIntegrationsStatus()
       .then((res) => {
@@ -110,8 +112,12 @@ export const Settings: React.FC<{ user: any; onLogout: () => void }> = ({ user, 
     setValidating(true);
     setIntegrationErr(null);
     try {
-      const res = await api.validateIntegrations();
+      const [res, hr] = await Promise.all([
+        api.validateIntegrations(),
+        api.healthReady().catch(() => null),
+      ]);
       setIntegrations(res);
+      if (hr) setHealthInfo(hr);
     } catch (ex: any) {
       setIntegrationErr(ex?.message || "Validation request failed.");
     } finally {
@@ -391,6 +397,33 @@ export const Settings: React.FC<{ user: any; onLogout: () => void }> = ({ user, 
             Core Pipeline Runs 100% Locally
           </span>
         </div>
+
+        {healthInfo && (
+          <div className="geo-inset rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-[#E9E2D3]">
+                API Health: <b className="text-emerald-300">{healthInfo.status}</b>
+              </span>
+              <span className="text-[#E9E2D3]">
+                Database:{" "}
+                <b className={healthInfo.database_ok ? "text-emerald-300" : "text-red-300"}>
+                  {healthInfo.database_backend}
+                </b>
+              </span>
+              <span className="text-[#E9E2D3]">
+                Upload Storage:{" "}
+                <b className={healthInfo.upload_dir_writable ? "text-emerald-300" : "text-amber-300"}>
+                  {healthInfo.upload_dir_writable ? "writable" : "read-only"}
+                </b>
+              </span>
+            </div>
+            {healthInfo.serverless_ephemeral && (
+              <span className="rounded-full border border-amber-500/40 bg-amber-950/50 px-2.5 py-0.5 text-[10px] text-amber-200">
+                Serverless Ephemeral SQLite (Auto-Recovery Active)
+              </span>
+            )}
+          </div>
+        )}
 
         {integrationErr && (
           <div className="rounded-xl border border-amber-500/45 bg-amber-950/50 p-3 text-amber-200 flex items-center gap-2">

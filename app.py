@@ -27,7 +27,9 @@ st.set_page_config(
 )
 
 from backend.db.models import Project, User
-from backend.services.auth_service import hash_password, verify_password
+from backend.services.auth_service import ensure_seed_user, hash_password, sync_or_get_local_user, verify_password
+from backend.services.firebase_service import firebase_sign_in, firebase_sign_up, is_firebase_auth_configured
+from backend.settings import settings
 from streamlit_app.helpers import (
     get_db_session,
     init_backend_once,
@@ -47,6 +49,43 @@ PAGES = [
     "Exports & Reports",
     "Settings & NVIDIA NIM Assistant",
 ]
+
+
+def _set_streamlit_session_user(user: User) -> None:
+    """Persist the authenticated SQLAlchemy user summary in Streamlit session state."""
+    st.session_state["auth_user"] = {
+        "id": user.id,
+        "email": user.email,
+        "full_name": user.full_name,
+        "role": user.role,
+    }
+
+
+def _authenticate_via_firebase(db, email_norm: str, password: str) -> User | None:
+    """Verify email/password via Firebase Identity Toolkit and sync into local SQLAlchemy."""
+    try:
+        fb = firebase_sign_in(email_norm, password)
+        return sync_or_get_local_user(
+            db, fb["email"], fb["full_name"], password_for_local_cache=password
+        )
+    except Exception:
+        return None
+
+
+def _authenticate_streamlit_credentials(db, email_norm: str, password: str) -> User | None:
+    """Authenticate Streamlit sign-in using Firebase + local SQLite automatic bidirectional fallback."""
+    local_user = db.query(User).filter(User.email == email_norm).first()
+    if not local_user and email_norm == "analyst@mitvtu.edu.in":
+        local_user = ensure_seed_user(db)
+
+    local_valid = bool(local_user and verify_password(password, local_user.hashed_password))
+    if settings.FIREBASE_ENABLED and is_firebase_auth_configured():
+        return _authenticate_via_firebase(db, email_norm, password) or (local_user if local_valid else None)
+    if local_valid:
+        return local_user
+    if is_firebase_auth_configured():
+        return _authenticate_via_firebase(db, email_norm, password)
+    return None
 
 
 def _render_auth_gate() -> None:
@@ -74,14 +113,9 @@ def _render_auth_gate() -> None:
             )
             if st.button("Quick-Sign In as Demo Analyst", type="primary", use_container_width=True):
                 with get_db_session() as db:
-                    u = db.query(User).filter(User.email == "analyst@mitvtu.edu.in").first()
+                    u = db.query(User).filter(User.email == "analyst@mitvtu.edu.in").first() or ensure_seed_user(db)
                     if u:
-                        st.session_state["auth_user"] = {
-                            "id": u.id,
-                            "email": u.email,
-                            "full_name": u.full_name,
-                            "role": u.role,
-                        }
+                        _set_streamlit_session_user(u)
                         st.rerun()
         with c_form:
             with st.form("login_form"):
@@ -90,16 +124,13 @@ def _render_auth_gate() -> None:
                 if st.form_submit_button("Sign In"):
                     try:
                         with get_db_session() as db:
-                            u = db.query(User).filter(User.email == email.strip().lower()).first()
-                            if not u or not verify_password(password, u.hashed_password):
+                            authed_user = _authenticate_streamlit_credentials(
+                                db, email.strip().lower(), password
+                            )
+                            if not authed_user:
                                 st.error("Invalid email or password.")
                             else:
-                                st.session_state["auth_user"] = {
-                                    "id": u.id,
-                                    "email": u.email,
-                                    "full_name": u.full_name,
-                                    "role": u.role,
-                                }
+                                _set_streamlit_session_user(authed_user)
                                 st.rerun()
                     except Exception as exc:
                         st.error(safe_error(exc))
@@ -114,26 +145,30 @@ def _render_auth_gate() -> None:
                     st.warning("Provide valid full name, email, and 6+ character password.")
                 else:
                     try:
+                        r_email_norm = r_email.strip().lower()
                         with get_db_session() as db:
-                            existing = db.query(User).filter(User.email == r_email.strip().lower()).first()
-                            if existing:
-                                st.error("Account with this email already exists.")
-                            else:
-                                u = User(
-                                    email=r_email.strip().lower(),
-                                    full_name=r_name.strip(),
-                                    hashed_password=hash_password(r_pw),
-                                    role="analyst",
+                            if settings.FIREBASE_ENABLED and is_firebase_auth_configured():
+                                fb = firebase_sign_up(r_email_norm, r_pw, r_name.strip())
+                                u = sync_or_get_local_user(
+                                    db, fb["email"], fb["full_name"], password_for_local_cache=r_pw
                                 )
-                                db.add(u)
-                                db.commit()
-                                db.refresh(u)
-                                st.session_state["auth_user"] = {
-                                    "id": u.id,
-                                    "email": u.email,
-                                    "full_name": u.full_name,
-                                    "role": u.role,
-                                }
+                            else:
+                                existing = db.query(User).filter(User.email == r_email_norm).first()
+                                if existing:
+                                    st.error("Account with this email already exists.")
+                                    u = None
+                                else:
+                                    u = User(
+                                        email=r_email_norm,
+                                        full_name=r_name.strip(),
+                                        hashed_password=hash_password(r_pw),
+                                        role="analyst",
+                                    )
+                                    db.add(u)
+                                    db.commit()
+                                    db.refresh(u)
+                            if u is not None:
+                                _set_streamlit_session_user(u)
                                 st.success("Account created and signed in.")
                                 st.rerun()
                     except Exception as exc:

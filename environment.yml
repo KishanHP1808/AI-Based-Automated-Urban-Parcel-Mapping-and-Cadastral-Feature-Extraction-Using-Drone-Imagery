@@ -40,3 +40,5 @@ dependencies:
   - pip:
       - opencv-python-headless>=4.9.0
       - segment-anything>=1.0
+      - streamlit>=1.68.0
+      - streamlit-folium>=0.28.1

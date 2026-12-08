@@ -51,6 +51,11 @@ def redact_secrets(text: Any) -> str:
     out = re.sub(r"([?&](?:key|apiKey|api_key|token)=)[^&\s'\"]+", r"\1[REDACTED]", out)
     out = re.sub(r"AIza[0-9A-Za-z\-_]{10,}", "[REDACTED]", out)
     out = re.sub(r"nvapi-[0-9A-Za-z\-_]{10,}", "[REDACTED]", out)
+    out = re.sub(
+        r"-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]+?-----END (?:RSA )?PRIVATE KEY-----",
+        "[REDACTED_PRIVATE_KEY]",
+        out,
+    )
     return out
 
 
@@ -108,7 +113,7 @@ class Settings(BaseSettings):
 
     # Optional NVIDIA NIM AI integration (server-side only advisory cadastral assistant)
     NVIDIA_API_KEY: str = ""
-    NVIDIA_MODEL: str = "meta/llama-3.1-8b-instruct"
+    NVIDIA_MODEL: str = "nvidia/nemotron-3.5-bolt-e4b"
     NVIDIA_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
 
     # Optional Google Maps / Places API (New), Maps JS SDK, & Geoapify Location APIs
@@ -127,6 +132,7 @@ class Settings(BaseSettings):
     FIREBASE_PROJECT_ID: str = ""
     FIREBASE_WEB_API_KEY: str = ""
     FIREBASE_SERVICE_ACCOUNT_PATH: str = ""
+    FIREBASE_SERVICE_ACCOUNT_JSON: str = ""
     FIREBASE_DATABASE_ID: str = "(default)"
     DEVICE_SESSION_EXPIRE_DAYS: int = 30
 

@@ -810,7 +810,7 @@ def validate_nvidia_config(live: bool = False) -> Dict[str, Any]:
     """Validate optional NVIDIA NIM API key (strictly server-side) and optionally check /models."""
     key = _clean_secret(settings.NVIDIA_API_KEY)
     base_url = (settings.NVIDIA_BASE_URL or "https://integrate.api.nvidia.com/v1").strip().rstrip("/")
-    model = (settings.NVIDIA_MODEL or "meta/llama-3.1-8b-instruct").strip()
+    model = (settings.NVIDIA_MODEL or "nvidia/nemotron-3.5-bolt-e4b").strip()
     ok_fmt, reason = _has_valid_secret_format(key)
 
     if not ok_fmt:
@@ -1237,12 +1237,51 @@ def import_roboflow_dataset(
     }
 
 
+_RETRYABLE_UPSTREAM_STATUSES = frozenset({429, 502, 503, 504})
+_MODEL_UNAVAILABLE_STATUSES = frozenset({404, 410})
+_NIM_FALLBACK_MODELS: Tuple[str, ...] = (
+    "nvidia/nemotron-3.5-bolt-e4b",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+)
+
+
+def _extract_upstream_error_detail(status_code: int, raw_text: str) -> str:
+    """Extract a concise, secret-redacted error message from JSON or text upstream error payloads."""
+    snippet = (raw_text or "").strip()
+    if snippet:
+        try:
+            parsed = json.loads(snippet)
+            if isinstance(parsed, dict):
+                err_obj = parsed.get("error")
+                if isinstance(err_obj, dict):
+                    msg = str(err_obj.get("message") or err_obj.get("status") or "").strip()
+                    if msg:
+                        snippet = msg
+                elif isinstance(parsed.get("detail"), str):
+                    snippet = parsed["detail"].strip()
+                elif isinstance(parsed.get("message"), str):
+                    snippet = parsed["message"].strip()
+        except Exception:
+            pass
+    redacted = _redact_secrets(snippet)[:220]
+    return f"NVIDIA NIM returned HTTP {status_code}: {redacted}" if redacted else f"NVIDIA NIM returned HTTP {status_code}."
+
+
+def _is_capacity_or_transient_failure(status_code: int, raw_text: str) -> bool:
+    """Return True when an upstream HTTP response indicates overload, rate-limit, or capacity exhaustion."""
+    if status_code in _RETRYABLE_UPSTREAM_STATUSES:
+        return True
+    upper = (raw_text or "").upper()
+    return "MODEL_CAPACITY_EXHAUSTED" in upper or "OVERLOADED" in upper
+
+
 async def analyze_with_nvidia_nim(
     prompt: str,
     context: Optional[Dict[str, Any]] = None,
     model: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Query NVIDIA NIM Chat Completions server-side for advisory cadastral summary/notes."""
+    """Query NVIDIA NIM Chat Completions server-side with automatic 429/503 retry and model fallback."""
     nv = validate_nvidia_config(live=False)
     if not nv["configured"]:
         raise HTTPException(status_code=503, detail=nv["message"])
@@ -1253,60 +1292,99 @@ async def analyze_with_nvidia_nim(
 
     key = _clean_secret(settings.NVIDIA_API_KEY)
     base_url = (settings.NVIDIA_BASE_URL or "https://integrate.api.nvidia.com/v1").strip().rstrip("/")
-    chosen_model = (model or settings.NVIDIA_MODEL or "meta/llama-3.1-8b-instruct").strip()
+    chosen_model = (model or settings.NVIDIA_MODEL or "nvidia/nemotron-3.5-bolt-e4b").strip()
+    candidate_models = [chosen_model] + [m for m in _NIM_FALLBACK_MODELS if m != chosen_model]
 
     user_content = cleaned_prompt
     if context:
         user_content = f"{cleaned_prompt}\n\nCadastral context:\n{json.dumps(context, default=str)[:3000]}"
 
-    payload = {
-        "model": chosen_model,
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "You are the Urban Cadastral AI advisory assistant. Provide concise GIS/cadastral guidance "
-                    "respecting the five boundary states (ai_detected, inferred_occluded, auto_adjusted, "
-                    "manually_verified, legacy_reference). Never claim AI boundaries are legal survey boundaries."
-                ),
-            },
-            {"role": "user", "content": user_content},
-        ],
-        "temperature": 0.2,
-        "max_tokens": 512,
-    }
+    base_messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are the Urban Cadastral AI advisory assistant. Provide concise GIS/cadastral guidance "
+                "respecting the five boundary states (ai_detected, inferred_occluded, auto_adjusted, "
+                "manually_verified, legacy_reference). Never claim AI boundaries are legal survey boundaries."
+            ),
+        },
+        {"role": "user", "content": user_content},
+    ]
 
     client = get_async_http_client()
-    try:
-        resp = await client.post(
-            f"{base_url}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-        )
-    except httpx.TimeoutException:
-        raise HTTPException(status_code=504, detail="NVIDIA NIM request timed out.")
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"NVIDIA NIM network error ({_redact_secrets(str(exc))}).")
-
-    if resp.status_code in {401, 403}:
-        raise HTTPException(status_code=502, detail=f"NVIDIA NIM rejected NVIDIA_API_KEY (HTTP {resp.status_code}).")
-    if resp.status_code >= 400:
-        raise HTTPException(status_code=502, detail=f"NVIDIA NIM returned HTTP {resp.status_code}: {resp.text[:200]}")
-
-    body = resp.json()
-    choices = body.get("choices") or []
-    reply = ""
-    if choices:
-        reply = (choices[0].get("message") or {}).get("content", "")
-
-    return {
-        "model": body.get("model") or chosen_model,
-        "reply": reply,
-        "usage": body.get("usage"),
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
     }
+
+    last_exc: Optional[HTTPException] = None
+    for idx, active_model in enumerate(candidate_models):
+        payload = {
+            "model": active_model,
+            "messages": base_messages,
+            "temperature": 0.2,
+            "max_tokens": 512,
+        }
+        max_attempts = 2 if idx == 0 else 1
+        for attempt in range(1, max_attempts + 1):
+            try:
+                resp = await client.post(
+                    f"{base_url}/chat/completions",
+                    headers=headers,
+                    json=payload,
+                )
+            except httpx.TimeoutException:
+                last_exc = HTTPException(status_code=504, detail="NVIDIA NIM request timed out.")
+                if attempt < max_attempts:
+                    await asyncio.sleep(0.35 * attempt)
+                    continue
+                break
+            except httpx.HTTPError as exc:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"NVIDIA NIM network error ({_redact_secrets(str(exc))}).",
+                )
+
+            if resp.status_code in {401, 403}:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"NVIDIA NIM rejected NVIDIA_API_KEY (HTTP {resp.status_code}).",
+                )
+
+            if resp.status_code < 400:
+                body = resp.json()
+                choices = body.get("choices") or []
+                choice_msg = (choices[0].get("message") or {}) if choices else {}
+                reply = (choice_msg.get("content") or choice_msg.get("reasoning_content") or "").strip()
+                return {
+                    "model": body.get("model") or active_model,
+                    "reply": reply,
+                    "usage": body.get("usage"),
+                    "fallback_used": active_model != chosen_model,
+                }
+
+            raw_text = getattr(resp, "text", "") or ""
+            detail = _extract_upstream_error_detail(resp.status_code, raw_text)
+            if resp.status_code in _MODEL_UNAVAILABLE_STATUSES:
+                last_exc = HTTPException(status_code=502, detail=detail)
+                logger.warning("NIM model %s unavailable/retired (%s); switching to fallback.", active_model, resp.status_code)
+                break
+            if _is_capacity_or_transient_failure(resp.status_code, raw_text):
+                last_exc = HTTPException(
+                    status_code=503 if resp.status_code in {429, 503} else resp.status_code,
+                    detail=detail,
+                )
+                if attempt < max_attempts:
+                    await asyncio.sleep(0.35 * attempt)
+                    continue
+                logger.warning("NIM model %s transient failure (%s); trying fallback if available.", active_model, resp.status_code)
+                break
+
+            raise HTTPException(status_code=502, detail=detail)
+
+    if last_exc is not None:
+        raise last_exc
+    raise HTTPException(status_code=503, detail="NVIDIA NIM temporarily unavailable.")
 
 
 async def search_location_with_google(query: str, max_results: int = 5) -> Dict[str, Any]:

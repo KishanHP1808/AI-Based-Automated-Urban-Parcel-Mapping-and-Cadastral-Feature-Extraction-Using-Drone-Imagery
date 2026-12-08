@@ -1,4 +1,4 @@
-import React, { Component, lazy, Suspense, useEffect, useState } from "react";
+import React, { Component, lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -8,15 +8,19 @@ import {
   ChevronRight,
   ClipboardList,
   Compass,
+  Eye,
+  EyeOff,
   FileText,
   FlaskConical,
   FolderKanban,
   Globe2,
   LayoutDashboard,
+  Loader2,
   Map as MapIcon,
   Menu,
   Settings as SettingsIcon,
   ShieldAlert,
+  Sparkles,
   UploadCloud,
   Wifi,
   WifiOff,
@@ -85,7 +89,7 @@ const ModuleLoader: React.FC<{ label?: string }> = ({ label = "Loading module...
     <span>{label}</span>
   </div>
 );
-import { api, AuthResponse, getToken, setToken } from "./services/api";
+import { api, AuthResponse, getToken, HttpError, setActiveProjectContext, setToken } from "./services/api";
 import {
   forgetRememberedAccount,
   getDeviceMetadata,
@@ -139,6 +143,9 @@ export function App() {
     status_message: string;
   } | null>(null);
   const [authErr, setAuthErr] = useState<string | null>(null);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const authSubmittingRef = useRef(false);
 
   const [tab, setTab] = useState("dashboard");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -178,6 +185,7 @@ export function App() {
 
   const handleSelectProject = (p: ProjectDTO | null) => {
     setActiveProject(p);
+    setActiveProjectContext(p);
     if (!p || (activeRun && activeRun.project_id !== p.id)) {
       setActiveRun(null);
     }
@@ -220,18 +228,23 @@ export function App() {
       } catch {
         // ignore storage quota
       }
-      if (activeProject && !list.some((item) => item.id === activeProject.id)) {
-        handleSelectProject(list[0] || null);
-      } else if (list.length > 0 && !activeProject) {
-        setActiveProject(list[0]);
-      }
+      setActiveProject((prev) => {
+        const next = prev
+          ? list.find((item) => item.id === prev.id) || list[0] || null
+          : list[0] || null;
+        setActiveProjectContext(next);
+        if (!next || (activeRun && activeRun.project_id !== next.id)) {
+          setActiveRun(null);
+        }
+        return next;
+      });
     } catch {
       const cachedRaw = localStorage.getItem("cadastral_ai_projects_cache");
       if (cachedRaw) {
         const list = JSON.parse(cachedRaw) as ProjectDTO[];
         setProjects(list);
         if (list.length > 0 && !activeProject) {
-          setActiveProject(list[0]);
+          handleSelectProject(list[0]);
         }
       }
     }
@@ -274,6 +287,38 @@ export function App() {
       const deviceMeta = getDeviceMetadata();
 
       if (existingToken) {
+        // Hydrate cached user immediately so page refreshes never stall on cold serverless starts
+        const cachedUserRaw = localStorage.getItem("cadastral_ai_user_cache");
+        let hydratedOptimistically = false;
+        if (cachedUserRaw) {
+          try {
+            const parsedUser = JSON.parse(cachedUserRaw);
+            if (parsedUser?.email) {
+              setUser(parsedUser);
+              setAuthChecking(false);
+              hydratedOptimistically = true;
+              const cachedProjectsRaw = localStorage.getItem("cadastral_ai_projects_cache");
+              if (cachedProjectsRaw) {
+                try {
+                  const list = JSON.parse(cachedProjectsRaw) as ProjectDTO[];
+                  setProjects(list);
+                  if (list.length > 0) {
+                    setActiveProject((prev) => {
+                      const next = prev || list[0];
+                      setActiveProjectContext(next);
+                      return next;
+                    });
+                  }
+                } catch {
+                  // ignore corrupt project cache
+                }
+              }
+            }
+          } catch {
+            // ignore corrupt user cache
+          }
+        }
+
         try {
           const u = await api.me();
           if (cancelled) return;
@@ -293,17 +338,17 @@ export function App() {
           setAuthChecking(false);
           return;
         } catch (err: any) {
-          const msg = String(err?.message || "");
-          if (!navigator.onLine || /Failed to fetch|NetworkError|Offline|502|503/i.test(msg)) {
-            const cachedUser = localStorage.getItem("cadastral_ai_user_cache");
-            if (cachedUser) {
-              setUser(JSON.parse(cachedUser));
-              await refreshProjects();
-              setAuthChecking(false);
-              return;
-            }
+          if (cancelled) return;
+          const isExplicitUnauth = err instanceof HttpError && (err.status === 401 || err.status === 403);
+          if (!isExplicitUnauth && hydratedOptimistically) {
+            setAuthChecking(false);
+            return;
           }
           setToken(null);
+          if (isExplicitUnauth && hydratedOptimistically) {
+            localStorage.removeItem("cadastral_ai_user_cache");
+            setUser(null);
+          }
         }
       }
 
@@ -319,8 +364,11 @@ export function App() {
           if (!cancelled) {
             await completeSessionLogin(autoRes);
           }
-        } catch {
-          setDeviceToken(null);
+        } catch (err: any) {
+          const isExplicitUnauth = err instanceof HttpError && (err.status === 401 || err.status === 403);
+          if (isExplicitUnauth) {
+            setDeviceToken(null);
+          }
         }
       }
       if (!cancelled) {
@@ -334,9 +382,17 @@ export function App() {
     };
   }, []);
 
-  const handleAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitCredentials = async (targetEmail: string, targetPassword: string, mode: "login" | "register") => {
+    if (authSubmittingRef.current) return;
+    const cleanEmail = targetEmail.trim();
+    if (!cleanEmail || !targetPassword) {
+      setAuthErr("Please enter both email and password.");
+      return;
+    }
+    authSubmittingRef.current = true;
+    setAuthSubmitting(true);
     setAuthErr(null);
+
     const deviceMeta = getDeviceMetadata();
     const devicePayload = {
       ...deviceMeta,
@@ -344,13 +400,28 @@ export function App() {
     };
     try {
       const res =
-        authMode === "login"
-          ? await api.login(email, password, devicePayload)
-          : await api.register(email, fullName || "Cadastral Analyst", password, devicePayload);
+        mode === "login"
+          ? await api.login(cleanEmail, targetPassword, devicePayload)
+          : await api.register(cleanEmail, fullName.trim() || "Cadastral Analyst", targetPassword, devicePayload);
       await completeSessionLogin(res);
     } catch (ex: any) {
-      setAuthErr(ex.message);
+      setAuthErr(ex?.message || "Authentication failed. Please verify your credentials and try again.");
+    } finally {
+      authSubmittingRef.current = false;
+      setAuthSubmitting(false);
     }
+  };
+
+  const handleAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitCredentials(email, password, authMode);
+  };
+
+  const handleQuickDemoLogin = async () => {
+    setEmail("analyst@mitvtu.edu.in");
+    setPassword("cadastral2026");
+    setAuthMode("login");
+    await submitCredentials("analyst@mitvtu.edu.in", "cadastral2026", "login");
   };
 
   const handleLogout = async () => {
@@ -372,6 +443,7 @@ export function App() {
     setUser(null);
     setProjects([]);
     setActiveProject(null);
+    setActiveProjectContext(null);
     setActiveRun(null);
   };
 
@@ -564,27 +636,40 @@ export function App() {
               <label className="block text-[11px] font-medium text-[#E9E2D3]">Institutional Email</label>
               <input
                 required
+                disabled={authSubmitting}
                 type="email"
                 placeholder="Email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="geo-input w-full rounded-lg px-3 py-2.5"
+                className="geo-input w-full rounded-lg px-3 py-2.5 disabled:opacity-60"
               />
             </div>
             <div className="space-y-1">
               <label className="block text-[11px] font-medium text-[#E9E2D3]">Password</label>
-              <input
-                required
-                type="password"
-                placeholder="Password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="geo-input w-full rounded-lg px-3 py-2.5"
-              />
+              <div className="relative">
+                <input
+                  required
+                  disabled={authSubmitting}
+                  type={showPassword ? "text" : "password"}
+                  placeholder="Password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="geo-input w-full rounded-lg px-3 py-2.5 pr-9 disabled:opacity-60"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#C9C1B1] hover:text-[#F3EFE6]"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
             </div>
             <label className="flex items-center gap-2 text-[11px] text-[#E9E2D3] cursor-pointer select-none">
               <input
                 type="checkbox"
+                disabled={authSubmitting}
                 checked={rememberDevice}
                 onChange={(e) => setRememberDevice(e.target.checked)}
                 className="rounded border-[#E9E2D3]/30 bg-[#182922] accent-[#8B45F7]"
@@ -596,12 +681,35 @@ export function App() {
                 {authErr}
               </div>
             )}
-            <button
-              type="submit"
-              className="geo-btn-primary w-full rounded-lg py-2.5 font-semibold"
-            >
-              {authMode === "login" ? "Sign In to Command Center" : "Create Analyst Account"}
-            </button>
+            <div className="space-y-2">
+              <button
+                type="submit"
+                disabled={authSubmitting}
+                className="geo-btn-primary w-full rounded-lg py-2.5 font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-65"
+              >
+                {authSubmitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {authMode === "login" ? "Signing In..." : "Creating Account..."}
+                  </>
+                ) : authMode === "login" ? (
+                  "Sign In to Command Center"
+                ) : (
+                  "Create Analyst Account"
+                )}
+              </button>
+              {authMode === "login" && (
+                <button
+                  type="button"
+                  disabled={authSubmitting}
+                  onClick={handleQuickDemoLogin}
+                  className="geo-btn-secondary w-full rounded-lg py-2 text-[11px] font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[#C49BFF]" />
+                  Quick-Sign In as Demo Analyst
+                </button>
+              )}
+            </div>
           </form>
 
           <div className="space-y-2.5 pt-3 border-t border-[#E9E2D3]/15">
@@ -616,7 +724,10 @@ export function App() {
               <span>Seeded: analyst@mitvtu.edu.in / cadastral2026</span>
               <button
                 type="button"
-                onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}
+                onClick={() => {
+                  setAuthErr(null);
+                  setAuthMode(authMode === "login" ? "register" : "login");
+                }}
                 className="text-[#C49BFF] hover:text-[#E9E2D3] hover:underline font-medium"
               >
                 {authMode === "login" ? "Register" : "Back to Login"}

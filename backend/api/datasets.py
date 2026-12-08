@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -46,10 +46,11 @@ _serialize_dataset = serialize_dataset
 @router.get("/api/projects/{project_id}/datasets")
 def list_datasets(
     project_id: int,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    verify_project_access(project_id, current_user, db)
+    verify_project_access(project_id, current_user, db, request=request)
     rows = db.query(Dataset).filter(Dataset.project_id == project_id).order_by(Dataset.created_at.desc()).all()
     return [_serialize_dataset(d) for d in rows]
 
@@ -57,6 +58,7 @@ def list_datasets(
 @router.post("/api/projects/{project_id}/datasets")
 async def upload_dataset(
     project_id: int,
+    request: Request,
     dataset_kind: str = Form(...),
     name: Optional[str] = Form(None),
     dataset_tag: str = Form("USER_DATASET"),
@@ -64,7 +66,7 @@ async def upload_dataset(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    project = verify_project_access(project_id, current_user, db)
+    project = verify_project_access(project_id, current_user, db, request=request)
     if dataset_kind not in {"orthophoto", "dsm", "legacy_cadastral", "ground_truth", "training_tile"}:
         raise HTTPException(status_code=400, detail="Invalid dataset_kind.")
 
@@ -150,12 +152,13 @@ def georeference_dataset(
 @router.post("/api/projects/{project_id}/load-synthetic")
 def load_synthetic_dataset(
     project_id: int,
+    request: Request,
     seed: int = 42,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Generate and attach a SYNTHETIC_TEST_ONLY test package to a project."""
-    project = verify_project_access(project_id, current_user, db)
+    project = verify_project_access(project_id, current_user, db, request=request)
     try:
         return attach_synthetic_bundle(db, project=project, seed=seed)
     except WorkflowError as exc:

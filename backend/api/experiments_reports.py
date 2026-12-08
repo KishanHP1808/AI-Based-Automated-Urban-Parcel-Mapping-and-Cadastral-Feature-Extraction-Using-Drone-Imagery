@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -51,10 +51,11 @@ class TrainRFRequest(BaseModel):
 @router.get("/api/projects/{project_id}/experiments")
 def list_experiments(
     project_id: int,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    verify_project_access(project_id, current_user, db)
+    verify_project_access(project_id, current_user, db, request=request)
     exps = db.query(Experiment).filter(Experiment.project_id == project_id).order_by(Experiment.id.desc()).all()
     out = []
     for e in exps:
@@ -86,10 +87,11 @@ def list_experiments(
 def create_and_run_experiment(
     project_id: int,
     req: ExperimentRunRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    project = verify_project_access(project_id, current_user, db)
+    project = verify_project_access(project_id, current_user, db, request=request)
     try:
         return run_ablation_benchmark(
             db,

@@ -119,11 +119,12 @@ def hf_download_weights(
 @router.post("/api/integrations/roboflow/import-dataset")
 def roboflow_import_dataset(
     req: RoboflowImportRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Optionally download & attach a Roboflow dataset version to a project."""
-    project = verify_project_access(req.project_id, current_user, db)
+    project = verify_project_access(req.project_id, current_user, db, request=request)
     return import_roboflow_dataset(
         project_id=project.id,
         target_crs=project.target_crs,

@@ -484,6 +484,147 @@ def test_firebase_validation_and_mocked_firebase_auth_firestore(monkeypatch, tmp
         assert r_fb_hist.json()["firestore_events_count"] == 1
 
 
+def test_firebase_auth_without_sa_fallback_exchange_and_serverless_rehydration(monkeypatch, tmp_path):
+    """Verify Firebase Auth without SA file, JSON SA config, exchange endpoint, and /tmp DB reset resilience."""
+    from fastapi import HTTPException
+    from backend.db.database import SessionLocal
+    from backend.db.models import DeviceSession, User
+    from backend.main import app
+    from backend.services import firebase_service as fb_svc
+
+    monkeypatch.setattr(settings, "FIREBASE_ENABLED", True)
+    monkeypatch.setattr(settings, "FIREBASE_PROJECT_ID", "urban-demo-proj")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_API_KEY", "AIzaSyMockWebApiKeyForUnitTest99")
+    monkeypatch.setattr(settings, "FIREBASE_SERVICE_ACCOUNT_PATH", "")
+    monkeypatch.setattr(settings, "FIREBASE_SERVICE_ACCOUNT_JSON", "")
+
+    cfg_auth_only = fb_svc.validate_firebase_config(live=False)
+    assert cfg_auth_only["valid"] is True
+    assert cfg_auth_only["status"] == "configured"
+    assert cfg_auth_only["configured"] is True
+    assert cfg_auth_only["details"]["enabled"] is True
+    assert cfg_auth_only["details"]["firestore_configured"] is False
+    assert "Firestore history optional" in cfg_auth_only["message"]
+    assert fb_svc.is_firebase_auth_configured() is True
+    assert fb_svc.is_firestore_ready() is False
+
+    fake_sa_json = json.dumps(
+        {
+            "project_id": "urban-demo-proj",
+            "client_email": "cadastral-test@urban-demo-proj.iam.gserviceaccount.com",
+            "private_key": "-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0\n-----END PRIVATE KEY-----\n",
+        }
+    )
+    monkeypatch.setattr(settings, "FIREBASE_SERVICE_ACCOUNT_JSON", fake_sa_json)
+    cfg_full = fb_svc.validate_firebase_config(live=False)
+    assert cfg_full["valid"] is True
+    assert cfg_full["status"] == "configured"
+    assert cfg_full["details"]["firestore_configured"] is True
+    assert fb_svc.is_firestore_ready() is True
+    assert "BEGIN PRIVATE KEY" not in json.dumps(cfg_full)
+
+    monkeypatch.setattr(settings, "FIREBASE_SERVICE_ACCOUNT_JSON", "")
+    monkeypatch.setattr("backend.services.firebase_service.record_login_event_to_firestore", lambda *a, **kw: False)
+    monkeypatch.setattr("backend.services.auth_service.record_login_event_to_firestore", lambda *a, **kw: False)
+
+    with TestClient(app) as client:
+        # 1) With FIREBASE_ENABLED=True, if Firebase says no account / invalid enumeration, local DB user signs in
+        with patch(
+            "backend.api.auth.firebase_sign_in",
+            side_effect=HTTPException(status_code=401, detail="No Firebase account found for this email."),
+        ):
+            r_local_fallback = client.post(
+                "/api/auth/login-json",
+                json={
+                    "email": "analyst@mitvtu.edu.in",
+                    "password": "cadastral2026",
+                    "device_id": "fb_local_fallback_dev",
+                },
+            )
+        assert r_local_fallback.status_code == 200
+        assert r_local_fallback.json()["auth_backend"] == "local_db"
+
+        # 2) With FIREBASE_ENABLED=False, unknown local user falls back to Firebase Web API Key Auth
+        monkeypatch.setattr(settings, "FIREBASE_ENABLED", False)
+        with patch(
+            "backend.api.auth.firebase_sign_in",
+            return_value={
+                "firebase_uid": "fb-fallback-1",
+                "email": "fb.fallback@example.com",
+                "full_name": "FB Fallback User",
+                "id_token": "mock-id-tok",
+            },
+        ):
+            r_fb_fallback = client.post(
+                "/api/auth/login-json",
+                json={
+                    "email": "fb.fallback@example.com",
+                    "password": "StrongPassword99!",
+                    "device_id": "fb_fallback_dev",
+                },
+            )
+        assert r_fb_fallback.status_code == 200
+        assert r_fb_fallback.json()["auth_backend"] == "firebase"
+        fb_jwt = r_fb_fallback.json()["access_token"]
+        fb_dev_tok = r_fb_fallback.json()["device_token"]
+
+        # 3) Firebase ID token exchange endpoint provisions user and issues local JWT + device token
+        with patch(
+            "backend.api.auth.firebase_verify_id_token",
+            return_value={
+                "firebase_uid": "fb-exch-9",
+                "email": "exchange.user@example.com",
+                "full_name": "Exchange Analyst",
+            },
+        ):
+            r_exch = client.post(
+                "/api/auth/firebase-exchange",
+                json={"id_token": "mock-client-firebase-id-token", "device_id": "fb_exch_dev"},
+            )
+        assert r_exch.status_code == 200
+        assert r_exch.json()["auth_backend"] == "firebase"
+        assert r_exch.json()["user"]["email"] == "exchange.user@example.com"
+
+        # 4) Simulate serverless ephemeral /tmp DB reset: wipe user & device rows, retain signed tokens
+        with SessionLocal() as db:
+            db.query(DeviceSession).filter(DeviceSession.device_id == "fb_fallback_dev").delete()
+            db.query(User).filter(User.email == "fb.fallback@example.com").delete()
+            db.commit()
+
+        r_me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {fb_jwt}"})
+        assert r_me.status_code == 200
+        assert r_me.json()["email"] == "fb.fallback@example.com"
+
+        # Wipe again and verify signed device_token auto-login also survives /tmp reset
+        with SessionLocal() as db:
+            db.query(DeviceSession).filter(DeviceSession.device_id == "fb_fallback_dev").delete()
+            db.query(User).filter(User.email == "fb.fallback@example.com").delete()
+            db.commit()
+
+        r_auto = client.post(
+            "/api/auth/auto-login",
+            json={"device_id": "fb_fallback_dev", "device_token": fb_dev_tok},
+        )
+        assert r_auto.status_code == 200
+        assert r_auto.json()["user"]["email"] == "fb.fallback@example.com"
+        new_jwt = r_auto.json()["access_token"]
+        latest_dev_tok = r_auto.json()["device_token"]
+
+        # 5) Explicit sign-out/revoke in DB must still block auto-login with 401
+        r_out = client.post(
+            "/api/auth/logout",
+            json={"device_id": "fb_fallback_dev"},
+            headers={"Authorization": f"Bearer {new_jwt}"},
+        )
+        assert r_out.status_code == 200
+
+        r_revoked = client.post(
+            "/api/auth/auto-login",
+            json={"device_id": "fb_fallback_dev", "device_token": latest_dev_tok},
+        )
+        assert r_revoked.status_code == 401
+
+
 def test_report_xml_escaping_and_alembic_url_config(tmp_path):
     from core_pipeline.reports import generate_job_pdf_report, generate_parcel_pdf_report
 
@@ -531,13 +672,17 @@ def test_database_url_normalization_health_and_spa_routing(tmp_path):
         db.close()
 
     with TestClient(app) as client:
-        r_health = client.get("/health")
-        assert r_health.status_code == 200
-        assert r_health.json()["status"] == "ok"
+        for path in ("/health", "/api/health"):
+            r_health = client.get(path)
+            assert r_health.status_code == 200
+            assert r_health.json()["status"] == "ok"
 
-        r_ready = client.get("/health/ready")
-        assert r_ready.status_code == 200
-        assert r_ready.json()["status"] == "ready"
+        for rpath in ("/health/ready", "/api/health/ready"):
+            r_ready = client.get(rpath)
+            assert r_ready.status_code == 200
+            assert r_ready.json()["status"] == "ready"
+            assert r_ready.json()["database_ok"] is True
+            assert r_ready.json()["upload_dir_writable"] is True
 
         # Unknown /api/* must return JSON 404 rather than SPA index.html
         r_missing_api = client.get("/api/nonexistent-endpoint-check")
@@ -567,6 +712,62 @@ def test_database_url_normalization_health_and_spa_routing(tmp_path):
     finally:
         settings.FRONTEND_DIST_DIR = orig_dist
         settings.SERVE_FRONTEND_DIST = orig_serve
+
+
+def test_ephemeral_sqlite_project_recovery_and_dataset_upload():
+    """Ensure Project 1 and active X-Project-Context uploads never 404 across ephemeral DB resets."""
+    import io
+    from PIL import Image
+    from urllib.parse import quote
+    from backend.db.database import SessionLocal
+    from backend.db.models import Dataset, Project
+    from backend.main import app
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (110, 145, 95)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    with TestClient(app) as client:
+        headers = _login_headers(client)
+
+        # Simulate wiped ephemeral SQLite project table before image upload to Project 1
+        with SessionLocal() as db:
+            db.query(Dataset).delete()
+            db.query(Project).delete()
+            db.commit()
+
+        r_up_1 = client.post(
+            "/api/projects/1/datasets",
+            files={"file": ("uav_patch.png", png_bytes, "image/png")},
+            data={"dataset_kind": "orthophoto", "name": "uav_patch.png", "dataset_tag": "USER_DATASET"},
+            headers=headers,
+        )
+        assert r_up_1.status_code == 200
+        assert r_up_1.json()["project_id"] == 1
+
+        # Simulate cross-container upload to custom Project 77 with X-Project-Context header
+        ctx_hdr = quote(
+            json.dumps(
+                {
+                    "id": 77,
+                    "name": "Expo Ward 77 Survey",
+                    "study_area": "Mysuru Ward 77",
+                    "location": "Mysuru, KA",
+                    "target_crs": "EPSG:32643",
+                }
+            )
+        )
+        r_up_77 = client.post(
+            "/api/projects/77/datasets",
+            files={"file": ("ward77_uav.png", png_bytes, "image/png")},
+            data={"dataset_kind": "orthophoto", "name": "ward77_uav.png", "dataset_tag": "USER_DATASET"},
+            headers={**headers, "X-Project-Context": ctx_hdr},
+        )
+        assert r_up_77.status_code == 200
+        assert r_up_77.json()["project_id"] == 77
+
+        # Explicit GET for nonexistent Project 888 still enforces 404
+        assert client.get("/api/projects/888", headers=headers).status_code == 404
 
 
 def test_vercel_services_config_and_runtime_settings(monkeypatch):
@@ -674,6 +875,83 @@ def test_nvidia_nim_validation_and_analyze_endpoint(monkeypatch):
             assert r_ok.status_code == 200
             assert "Advisory boundary checklist" in r_ok.json()["reply"]
             assert fake_nv_key not in r_ok.text
+
+        # Retry transient 503 MODEL_CAPACITY_EXHAUSTED responses and fall back cleanly
+        capacity_body = json.dumps(
+            {
+                "error": {
+                    "code": 503,
+                    "message": "No capacity available for model on the server",
+                    "status": "UNAVAILABLE",
+                    "details": [{"reason": "MODEL_CAPACITY_EXHAUSTED"}],
+                }
+            }
+        )
+        mock_503 = MagicMock(status_code=503, text=capacity_body)
+        mock_fallback_ok = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "model": "meta/llama-3.1-70b-instruct",
+                "choices": [{"message": {"content": "Fallback NIM guidance succeeded."}}],
+                "usage": {"total_tokens": 18},
+            },
+        )
+        mock_retry_client = MagicMock()
+        mock_retry_client.post = AsyncMock(side_effect=[mock_503, mock_503, mock_fallback_ok])
+
+        with patch.object(isvc, "get_async_http_client", return_value=mock_retry_client), patch(
+            "backend.services.integrations_service.asyncio.sleep", new=AsyncMock()
+        ):
+            r_fb_ok = client.post(
+                "/api/integrations/nvidia/analyze",
+                json={"prompt": "Recover from 503 overload"},
+                headers=headers,
+            )
+        assert r_fb_ok.status_code == 200
+        assert r_fb_ok.json()["fallback_used"] is True
+        assert "Fallback NIM guidance succeeded" in r_fb_ok.json()["reply"]
+        assert fake_nv_key not in r_fb_ok.text
+
+        # Persistent exhaustion across all models returns clean 503 without leaking secrets
+        mock_all_503 = MagicMock()
+        mock_all_503.post = AsyncMock(return_value=mock_503)
+        with patch.object(isvc, "get_async_http_client", return_value=mock_all_503), patch(
+            "backend.services.integrations_service.asyncio.sleep", new=AsyncMock()
+        ):
+            r_fail_503 = client.post(
+                "/api/integrations/nvidia/analyze",
+                json={"prompt": "Still overloaded"},
+                headers=headers,
+            )
+        assert r_fail_503.status_code == 503
+        assert "No capacity available" in r_fail_503.json()["detail"]
+        assert fake_nv_key not in r_fail_503.text
+
+        # Retired/410 model falls back immediately without sleeping to active NIM fallback model
+        mock_410 = MagicMock(
+            status_code=410,
+            text=json.dumps({"status": 410, "title": "Gone", "detail": "Model reached end of life."}),
+        )
+        mock_410_fallback = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "model": "nvidia/nemotron-3.5-bolt-e4b",
+                "choices": [{"message": {"content": "Active Nemotron fallback advisory ready."}}],
+                "usage": {"total_tokens": 16},
+            },
+        )
+        mock_410_client = MagicMock()
+        mock_410_client.post = AsyncMock(side_effect=[mock_410, mock_410_fallback])
+        with patch.object(isvc, "get_async_http_client", return_value=mock_410_client):
+            r_410_ok = client.post(
+                "/api/integrations/nvidia/analyze",
+                json={"prompt": "Switch away from retired model", "model": "meta/llama-3.1-8b-instruct"},
+                headers=headers,
+            )
+        assert r_410_ok.status_code == 200
+        assert r_410_ok.json()["fallback_used"] is True
+        assert "Active Nemotron fallback" in r_410_ok.json()["reply"]
+        assert fake_nv_key not in r_410_ok.text
 
 
 def test_google_places_location_validation_and_endpoints(monkeypatch):

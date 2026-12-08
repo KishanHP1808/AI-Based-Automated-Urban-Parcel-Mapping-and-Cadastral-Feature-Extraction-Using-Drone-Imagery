@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
+from urllib.parse import unquote
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
@@ -17,11 +19,12 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..db.database import get_db
+from ..db.database import IS_POSTGRES, get_db
 from ..db.models import DeviceSession, LoginHistory, Project, User
 from ..settings import settings
 from .firebase_service import (
     is_firebase_ready,
+    is_firestore_ready,
     list_login_history_from_firestore,
     record_login_event_to_firestore,
     sync_device_to_firestore,
@@ -42,16 +45,27 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return pwd_context.verify(plain_password, hashed_password)
 
 
-def create_access_token(user_id: int, email: str, expires_delta: Optional[timedelta] = None) -> str:
+def create_access_token(
+    user_id: int,
+    email: str,
+    expires_delta: Optional[timedelta] = None,
+    *,
+    full_name: Optional[str] = None,
+    role: Optional[str] = None,
+) -> str:
     expire = datetime.now(timezone.utc) + (
         expires_delta or timedelta(minutes=settings.JWT_EXPIRE_MINUTES)
     )
-    to_encode = {"sub": str(user_id), "email": email, "exp": expire}
+    to_encode: Dict[str, Any] = {"sub": str(user_id), "email": email, "exp": expire}
+    if full_name:
+        to_encode["full_name"] = full_name
+    if role:
+        to_encode["role"] = role
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
 
 def get_user_from_token(token: Optional[str], db: Session) -> Optional[User]:
-    """Decode a JWT bearer/query token and return the active User or None."""
+    """Decode a JWT bearer/query token and return the active User, re-hydrating verified stateless sessions."""
     if not token:
         return None
     try:
@@ -62,7 +76,21 @@ def get_user_from_token(token: Optional[str], db: Session) -> Optional[User]:
         user_id = int(user_id_str)
     except (PyJWTError, ValueError):
         return None
-    return db.query(User).filter(User.id == user_id, User.is_active == True).first()  # noqa: E712
+
+    user = db.query(User).filter(User.id == user_id).first()
+    email_claim = (payload.get("email") or "").strip().lower()
+    if user is None and email_claim:
+        user = db.query(User).filter(func.lower(User.email) == email_claim).first()
+    if user is None and email_claim:
+        user = sync_or_get_local_user(
+            db,
+            email=email_claim,
+            full_name=str(payload.get("full_name") or email_claim.split("@")[0]),
+            role=str(payload.get("role") or "analyst"),
+        )
+    if user is None or not user.is_active:
+        return None
+    return user
 
 
 def get_current_user(
@@ -80,9 +108,100 @@ def get_current_user(
     return user
 
 
-def verify_project_access(project_id: int, user: User, db: Session) -> Project:
-    """Enforce project-level authorization (owner or admin)."""
+def _parse_project_context_header(request: Optional[Request], project_id: int) -> Optional[Dict[str, Any]]:
+    """Decode optional X-Project-Context header matching `project_id` for serverless recovery."""
+    if request is None:
+        return None
+    raw = (request.headers.get("X-Project-Context") or "").strip()
+    if not raw or len(raw) > 2048:
+        return None
+    try:
+        parsed = json.loads(unquote(raw))
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    try:
+        hdr_id = int(parsed.get("id"))
+    except (TypeError, ValueError):
+        return None
+    if hdr_id != project_id:
+        return None
+    return {
+        "name": str(parsed.get("name") or f"Study Area Project {project_id}").strip()[:200] or f"Study Area Project {project_id}",
+        "study_area": str(parsed.get("study_area") or "Urban Cadastral Block").strip()[:200] or "Urban Cadastral Block",
+        "location": str(parsed.get("location") or "Karnataka, India").strip()[:200] or "Karnataka, India",
+        "target_crs": str(parsed.get("target_crs") or "EPSG:32643").strip().upper()[:32] or "EPSG:32643",
+        "description": (str(parsed.get("description")).strip()[:1000] if parsed.get("description") else None),
+    }
+
+
+def ensure_default_project(db: Session, owner: User) -> Optional[Project]:
+    """Ensure a ready-to-use default Project 1 exists on freshly initialized storage."""
+    existing = db.query(Project).first()
+    if existing:
+        return existing
+    project = Project(
+        id=1,
+        owner_id=owner.id,
+        name="MIT-VTU Urban Block A — Default Study Area",
+        study_area="Thandavapura & Bengaluru Ward",
+        location="Karnataka, India",
+        target_crs="EPSG:32643",
+        description="Default study area ready for immediate UAV orthophoto uploads, GCP georeferencing, and 6-stage parcel extraction.",
+        config_json={},
+    )
+    db.add(project)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return db.query(Project).first()
+    db.refresh(project)
+    return project
+
+
+def verify_project_access(
+    project_id: int,
+    user: User,
+    db: Session,
+    *,
+    request: Optional[Request] = None,
+    auto_recover: bool = True,
+) -> Project:
+    """Enforce project-level authorization, recovering missing projects on ephemeral SQLite workers."""
     project = db.query(Project).filter(Project.id == project_id).first()
+    if project is None and auto_recover and not IS_POSTGRES:
+        ctx = _parse_project_context_header(request, project_id)
+        allow_fallback_1 = project_id == 1 and db.query(Project.id).first() is None
+        if ctx is not None or allow_fallback_1:
+            meta = ctx or {
+                "name": "MIT-VTU Urban Block A — Default Study Area",
+                "study_area": "Thandavapura & Bengaluru Ward",
+                "location": "Karnataka, India",
+                "target_crs": "EPSG:32643",
+                "description": "Auto-recovered study area on ephemeral serverless storage.",
+            }
+            recovered = Project(
+                id=project_id,
+                owner_id=user.id,
+                name=meta["name"],
+                study_area=meta["study_area"],
+                location=meta["location"],
+                target_crs=meta["target_crs"],
+                description=meta["description"],
+                config_json={},
+            )
+            db.add(recovered)
+            try:
+                db.commit()
+                db.refresh(recovered)
+                project = recovered
+                logger.info("Auto-recovered missing Project %s on ephemeral SQLite for user %s.", project_id, user.email)
+            except IntegrityError:
+                db.rollback()
+                project = db.query(Project).filter(Project.id == project_id).first()
+
     if project is None:
         raise HTTPException(status_code=404, detail=f"Project {project_id} not found.")
     if project.owner_id != user.id and user.role != "admin":
@@ -91,9 +210,11 @@ def verify_project_access(project_id: int, user: User, db: Session) -> Project:
 
 
 def ensure_seed_user(db: Session) -> User:
-    """Create a default local analyst account only if zero users exist (safe across concurrent workers)."""
+    """Create the default analyst account (and default Project 1 on fresh cold DBs)."""
     existing = db.query(User).first()
     if existing:
+        if db.query(Project.id).first() is None:
+            ensure_default_project(db, existing)
         return existing
     user = User(
         email="analyst@mitvtu.edu.in",
@@ -108,9 +229,11 @@ def ensure_seed_user(db: Session) -> User:
         db.rollback()
         existing = db.query(User).filter(User.email == "analyst@mitvtu.edu.in").first() or db.query(User).first()
         if existing:
+            ensure_default_project(db, existing)
             return existing
         raise
     db.refresh(user)
+    ensure_default_project(db, user)
     return user
 
 
@@ -129,8 +252,28 @@ def hash_device_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-def issue_device_token() -> str:
-    """Generate a high-entropy random secret for persistent device auto-login."""
+def issue_device_token(
+    *,
+    user_id: Optional[int] = None,
+    email: Optional[str] = None,
+    full_name: Optional[str] = None,
+    role: Optional[str] = None,
+    device_id: Optional[str] = None,
+) -> str:
+    """Generate a high-entropy random secret or signed serverless-resilient device token."""
+    if user_id is not None and email and device_id:
+        expire = datetime.now(timezone.utc) + timedelta(days=settings.DEVICE_SESSION_EXPIRE_DAYS)
+        payload = {
+            "typ": "dev",
+            "sub": str(user_id),
+            "email": email,
+            "full_name": full_name or email.split("@")[0],
+            "role": role or "analyst",
+            "dev": device_id,
+            "jti": secrets.token_hex(8),
+            "exp": expire,
+        }
+        return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
     return secrets.token_urlsafe(32)
 
 
@@ -247,13 +390,20 @@ def sync_or_get_local_user(
     email: str,
     full_name: str,
     password_for_local_cache: Optional[str] = None,
+    role: str = "analyst",
 ) -> User:
-    """Ensure a corresponding local User row exists for project foreign keys when Firebase Auth handles sign-in."""
+    """Ensure a corresponding local User row exists and refresh cached password/name when supplied."""
     email_norm = email.strip().lower()
     user = db.query(User).filter(func.lower(User.email) == email_norm).first()
     if user:
+        changed = False
         if full_name and not user.full_name:
-            user.full_name = full_name
+            user.full_name = full_name[:255]
+            changed = True
+        if password_for_local_cache:
+            user.hashed_password = hash_password(password_for_local_cache)
+            changed = True
+        if changed:
             db.commit()
             db.refresh(user)
         return user
@@ -262,10 +412,17 @@ def sync_or_get_local_user(
         email=email_norm,
         full_name=(full_name or email_norm.split("@")[0])[:255],
         hashed_password=hash_password(password_for_local_cache or secrets.token_urlsafe(24)),
-        role="analyst",
+        role=(role or "analyst")[:50],
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = db.query(User).filter(func.lower(User.email) == email_norm).first()
+        if existing:
+            return existing
+        raise
     db.refresh(user)
     return user
 
@@ -304,7 +461,13 @@ def record_device_and_history(
             .first()
         )
         if remember_device and rotate_device_token:
-            raw_device_token = issue_device_token()
+            raw_device_token = issue_device_token(
+                user_id=user.id,
+                email=user.email,
+                full_name=user.full_name,
+                role=user.role,
+                device_id=dev_id,
+            )
             token_hash = hash_device_token(raw_device_token)
         elif session_obj and not rotate_device_token and remember_device:
             token_hash = session_obj.device_token_hash
@@ -362,7 +525,7 @@ def record_device_and_history(
     db.commit()
 
     firestore_synced = False
-    if is_firebase_ready():
+    if is_firestore_ready():
         user_key = firebase_uid or f"local_{user.id}"
         user_ok = True
         dev_ok = True
@@ -447,13 +610,57 @@ def perform_auto_login(
 
     session_obj = (
         db.query(DeviceSession)
-        .filter(
-            DeviceSession.device_id == dev_id,
-            DeviceSession.device_token_hash == hash_device_token(raw_tok),
-        )
+        .filter(DeviceSession.device_id == dev_id)
         .first()
     )
     if session_obj is None:
+        # Serverless /tmp fallback: verify signed device JWT if this container lacks the DB row
+        try:
+            payload = jwt.decode(raw_tok, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
+            email_claim = (payload.get("email") or "").strip().lower()
+            if payload.get("typ") != "dev" or payload.get("dev") != dev_id or not email_claim:
+                raise ValueError("Invalid device token claims")
+            user = sync_or_get_local_user(
+                db,
+                email=email_claim,
+                full_name=str(payload.get("full_name") or email_claim.split("@")[0]),
+                role=str(payload.get("role") or "analyst"),
+            )
+            auth_backend = "firebase" if is_firebase_ready() else "local_db"
+            meta = record_device_and_history(
+                db,
+                user,
+                event_type="auto_login",
+                auth_backend=auth_backend,
+                request=request,
+                device_id=dev_id,
+                device_name=device_name,
+                platform=platform,
+                browser=browser,
+                remember_device=True,
+                success=True,
+                rotate_device_token=False,
+            )
+            access_token = create_access_token(
+                user.id, user.email, full_name=user.full_name, role=user.role
+            )
+            return {
+                "access_token": access_token,
+                "token_type": "bearer",
+                "device_id": meta["device_id"],
+                "device_token": raw_tok,
+                "auto_login_enabled": True,
+                "auth_backend": auth_backend,
+                "firestore_synced": meta["firestore_synced"],
+                "user": serialize_user(user),
+            }
+        except (PyJWTError, ValueError):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Recognized device session was not found. Please sign in again.",
+            )
+
+    if session_obj.device_token_hash != hash_device_token(raw_tok):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Recognized device session was not found. Please sign in again.",
@@ -506,7 +713,7 @@ def perform_auto_login(
         success=True,
         rotate_device_token=False,
     )
-    access_token = create_access_token(user.id, user.email)
+    access_token = create_access_token(user.id, user.email, full_name=user.full_name, role=user.role)
     return {
         "access_token": access_token,
         "token_type": "bearer",
@@ -634,7 +841,17 @@ def set_device_auto_login(
         .filter(DeviceSession.user_id == user.id, DeviceSession.device_id == dev_id)
         .first()
     )
-    raw_device_token: Optional[str] = issue_device_token() if enabled else None
+    raw_device_token: Optional[str] = (
+        issue_device_token(
+            user_id=user.id,
+            email=user.email,
+            full_name=user.full_name,
+            role=user.role,
+            device_id=dev_id,
+        )
+        if enabled
+        else None
+    )
     token_hash = hash_device_token(raw_device_token or issue_device_token())
     resolved_name = _infer_device_name(
         device_name or (session_obj.device_name if session_obj else None),

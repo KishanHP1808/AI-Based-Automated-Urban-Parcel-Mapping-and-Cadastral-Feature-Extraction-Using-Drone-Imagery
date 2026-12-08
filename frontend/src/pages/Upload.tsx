@@ -9,12 +9,60 @@ interface Props {
   activeProject: ProjectDTO | null;
 }
 
+const SERVERLESS_SOFT_LIMIT_BYTES = 3.9 * 1024 * 1024;
+
+async function optimizePlainImageIfOversized(
+  file: File
+): Promise<{ file: File; optimizedNote: string | null }> {
+  const lower = file.name.toLowerCase();
+  const isPlainImage = lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png");
+  if (!isPlainImage || file.size <= SERVERLESS_SOFT_LIMIT_BYTES || typeof document === "undefined") {
+    return { file, optimizedNote: null };
+  }
+
+  const bitmapUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not decode image preview."));
+      el.src = bitmapUrl;
+    });
+    const maxDim = 2048;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round((img.width || 1) * scale));
+    canvas.height = Math.max(1, Math.round((img.height || 1) * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return { file, optimizedNote: null };
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.88)
+    );
+    if (!blob || blob.size >= file.size) return { file, optimizedNote: null };
+    const cleanBase = file.name.replace(/\.(png|jpe?g)$/i, "");
+    const resizedFile = new File([blob], `${cleanBase}_opt.jpg`, { type: "image/jpeg" });
+    return {
+      file: resizedFile,
+      optimizedNote: `Optimized ${file.name} (${(file.size / 1048576).toFixed(1)} MB -> ${(
+        resizedFile.size / 1048576
+      ).toFixed(1)} MB) for smooth cloud upload.`,
+    };
+  } catch {
+    return { file, optimizedNote: null };
+  } finally {
+    URL.revokeObjectURL(bitmapUrl);
+  }
+}
+
 export const Upload: React.FC<Props> = ({ activeProject }) => {
   const [datasets, setDatasets] = useState<DatasetDTO[]>([]);
   const [datasetKind, setDatasetKind] = useState("orthophoto");
   const [datasetTag, setDatasetTag] = useState("USER_DATASET");
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [syntheticBusy, setSyntheticBusy] = useState(false);
+  const [uploadNote, setUploadNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedDs, setSelectedDs] = useState<DatasetDTO | null>(null);
 
@@ -61,16 +109,19 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
     }
   }, [activeProject?.id]);
 
-  const handleFile = async (file: File) => {
+  const handleFile = async (rawFile: File) => {
     if (!activeProject) return;
     setError(null);
+    setUploadNote(null);
     setUploadPct(0);
     try {
+      const { file, optimizedNote } = await optimizePlainImageIfOversized(rawFile);
+      if (optimizedNote) setUploadNote(optimizedNote);
       const ds = await api.uploadDatasetWithProgress(
         activeProject.id,
         file,
         datasetKind,
-        file.name,
+        rawFile.name,
         datasetTag,
         (pct) => setUploadPct(pct)
       );
@@ -79,18 +130,23 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
       setSelectedDs(ds);
     } catch (ex: any) {
       setUploadPct(null);
-      setError(ex.message);
+      setError(ex?.message || "Dataset upload failed.");
     }
   };
 
   const handleLoadSynthetic = async () => {
-    if (!activeProject) return;
+    if (!activeProject || syntheticBusy) return;
     setError(null);
+    setUploadNote(null);
+    setSyntheticBusy(true);
     try {
       await api.loadSynthetic(activeProject.id, 42);
       await loadDatasets();
+      setUploadNote("Attached SYNTHETIC_TEST_ONLY test bundle (Orthophoto + DSM + Legacy Cadastral + Ground Truth).");
     } catch (ex: any) {
-      setError(ex.message);
+      setError(ex?.message || "Could not load synthetic bundle.");
+    } finally {
+      setSyntheticBusy(false);
     }
   };
 
@@ -169,9 +225,10 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
         actions={
           <button
             onClick={handleLoadSynthetic}
-            className="geo-btn-primary rounded-lg px-3.5 py-2 text-xs font-semibold"
+            disabled={syntheticBusy}
+            className="geo-btn-primary rounded-lg px-3.5 py-2 text-xs font-semibold disabled:opacity-60"
           >
-            Attach SYNTHETIC_TEST_ONLY Bundle
+            {syntheticBusy ? "Loading Bundle..." : "Attach SYNTHETIC_TEST_ONLY Bundle"}
           </button>
         }
       />
@@ -231,6 +288,7 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
+              e.target.value = "";
               if (f) handleFile(f);
             }}
           />
@@ -239,6 +297,11 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
         {uploadPct !== null && (
           <div className="w-full bg-[#15241E] rounded-full h-2.5 overflow-hidden border border-[#E9E2D3]/15">
             <div className="bg-[#8B45F7] h-full transition-all" style={{ width: `${uploadPct}%` }} />
+          </div>
+        )}
+        {uploadNote && (
+          <div className="rounded-lg bg-emerald-950/50 border border-emerald-500/40 p-2.5 text-xs text-emerald-200">
+            {uploadNote}
           </div>
         )}
         {error && <div className="rounded-lg bg-red-950/60 border border-red-500/40 p-2.5 text-xs text-red-200">{error}</div>}

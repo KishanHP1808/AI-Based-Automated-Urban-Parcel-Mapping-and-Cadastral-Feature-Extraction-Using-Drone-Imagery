@@ -46,12 +46,26 @@ def _safe_doc_id(raw: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_.-]", "_", raw)[:120] or "default"
 
 
+def _load_service_account_dict() -> Optional[Dict[str, Any]]:
+    raw_json = _clean(getattr(settings, "FIREBASE_SERVICE_ACCOUNT_JSON", ""))
+    if raw_json and not is_placeholder_value(raw_json):
+        return json.loads(raw_json)
+    sa_path = _clean(settings.FIREBASE_SERVICE_ACCOUNT_PATH)
+    if sa_path:
+        p = Path(sa_path)
+        if not p.is_file():
+            raise FileNotFoundError(f"FIREBASE_SERVICE_ACCOUNT_PATH not found at '{sa_path}'")
+        return json.loads(p.read_text(encoding="utf-8"))
+    return None
+
+
 def validate_firebase_config(live: bool = False) -> Dict[str, Any]:
-    """Validate Firebase Auth + Cloud Firestore configuration and optional live connectivity."""
+    """Validate Firebase Auth + optional Cloud Firestore configuration and live connectivity."""
     project_id = _clean(settings.FIREBASE_PROJECT_ID)
     web_key = _clean(settings.FIREBASE_WEB_API_KEY)
     sa_path = _clean(settings.FIREBASE_SERVICE_ACCOUNT_PATH)
-    any_set = bool(settings.FIREBASE_ENABLED or project_id or web_key or sa_path)
+    sa_json = _clean(getattr(settings, "FIREBASE_SERVICE_ACCOUNT_JSON", ""))
+    any_set = bool(settings.FIREBASE_ENABLED or project_id or web_key or sa_path or sa_json)
 
     if not any_set:
         return {
@@ -75,24 +89,19 @@ def validate_firebase_config(live: bool = False) -> Dict[str, Any]:
             issues.append("FIREBASE_PROJECT_ID is required when FIREBASE_ENABLED=true")
         if not web_key or is_placeholder_value(web_key):
             issues.append("FIREBASE_WEB_API_KEY is required when FIREBASE_ENABLED=true")
-        if not sa_path:
-            issues.append("FIREBASE_SERVICE_ACCOUNT_PATH is required to store device/account history in Cloud Firestore")
 
     sa_email = None
-    if sa_path:
-        p = Path(sa_path)
-        if not p.is_file():
-            issues.append(f"FIREBASE_SERVICE_ACCOUNT_PATH not found at '{sa_path}'")
-        else:
-            try:
-                sa_data = json.loads(p.read_text(encoding="utf-8"))
-                sa_email = sa_data.get("client_email")
-                if not sa_email or not sa_data.get("private_key"):
-                    issues.append("Firebase service-account JSON must include 'client_email' and 'private_key'")
-                if project_id and sa_data.get("project_id") and sa_data.get("project_id") != project_id:
-                    issues.append("FIREBASE_PROJECT_ID does not match 'project_id' in the service-account JSON")
-            except Exception as exc:
-                issues.append(f"Firebase service-account JSON could not be parsed ({exc})")
+    has_sa = bool(sa_path or (sa_json and not is_placeholder_value(sa_json)))
+    if has_sa:
+        try:
+            sa_data = _load_service_account_dict() or {}
+            sa_email = sa_data.get("client_email")
+            if not sa_email or not sa_data.get("private_key"):
+                issues.append("Firebase service-account JSON must include 'client_email' and 'private_key'")
+            if project_id and sa_data.get("project_id") and sa_data.get("project_id") != project_id:
+                issues.append("FIREBASE_PROJECT_ID does not match 'project_id' in the service-account JSON")
+        except Exception as exc:
+            issues.append(f"Firebase service-account JSON could not be parsed ({redact_secrets(exc)})")
 
     if issues:
         return {
@@ -109,21 +118,22 @@ def validate_firebase_config(live: bool = False) -> Dict[str, Any]:
 
     status = "configured" if settings.FIREBASE_ENABLED else "configured_disabled"
     valid: Optional[bool] = True if not live else None
+    fs_note = " (Firestore synced)" if has_sa else " (Auth enabled; Firestore history optional)"
     msg = (
-        f"Firebase Auth & Firestore configured for project '{project_id}'."
+        f"Firebase Auth configured for project '{project_id}'{fs_note}."
         if settings.FIREBASE_ENABLED
-        else "Firebase credentials present (FIREBASE_ENABLED=false; local auth DB active)."
+        else "Firebase credentials present (FIREBASE_ENABLED=false; local auth primary with Firebase fallback)."
     )
 
     if live and settings.FIREBASE_ENABLED:
         try:
             _probe_firebase_web_key(web_key)
-            if sa_path:
+            if has_sa:
                 token = _get_firestore_access_token()
                 _probe_firestore(project_id, token)
             valid = True
             status = "active"
-            msg = f"Firebase Auth & Cloud Firestore verified for project '{project_id}'."
+            msg = f"Firebase Auth verified for project '{project_id}'{fs_note}."
         except HTTPException as exc:
             valid = False
             status = "invalid_credentials"
@@ -146,9 +156,25 @@ def validate_firebase_config(live: bool = False) -> Dict[str, Any]:
             "enabled": settings.FIREBASE_ENABLED,
             "project_id": project_id or None,
             "database_id": settings.FIREBASE_DATABASE_ID,
+            "firestore_configured": has_sa,
             "service_account": sa_email,
         },
     }
+
+
+def is_firebase_auth_configured() -> bool:
+    """Return True whenever a valid Firebase Web API Key is present (usable primary or fallback)."""
+    web_key = _clean(settings.FIREBASE_WEB_API_KEY)
+    return bool(web_key and not is_placeholder_value(web_key))
+
+
+def is_firestore_ready() -> bool:
+    """Return True when Firebase is enabled and service-account credentials exist for Cloud Firestore."""
+    if not is_firebase_ready():
+        return False
+    sa_path = _clean(settings.FIREBASE_SERVICE_ACCOUNT_PATH)
+    sa_json = _clean(getattr(settings, "FIREBASE_SERVICE_ACCOUNT_JSON", ""))
+    return bool((sa_path and Path(sa_path).is_file()) or (sa_json and not is_placeholder_value(sa_json)))
 
 
 def is_firebase_ready() -> bool:
@@ -160,10 +186,15 @@ def is_firebase_ready() -> bool:
 
 
 def _require_firebase_ready() -> Tuple[str, str]:
-    cfg = validate_firebase_config(live=False)
-    if cfg["valid"] is False:
-        raise HTTPException(status_code=503, detail=cfg["message"])
-    return _clean(settings.FIREBASE_PROJECT_ID), _clean(settings.FIREBASE_WEB_API_KEY)
+    web_key = _clean(settings.FIREBASE_WEB_API_KEY)
+    project_id = _clean(settings.FIREBASE_PROJECT_ID)
+    if settings.FIREBASE_ENABLED:
+        cfg = validate_firebase_config(live=False)
+        if cfg["valid"] is False:
+            raise HTTPException(status_code=503, detail=cfg["message"])
+    elif not web_key or is_placeholder_value(web_key):
+        raise HTTPException(status_code=503, detail="FIREBASE_WEB_API_KEY is not configured.")
+    return project_id, web_key
 
 
 def _probe_firebase_web_key(web_key: str) -> None:
@@ -191,18 +222,26 @@ def _probe_firestore(project_id: str, access_token: str) -> None:
 
 def _get_firestore_access_token() -> str:
     sa_path = _clean(settings.FIREBASE_SERVICE_ACCOUNT_PATH)
-    if not sa_path or not Path(sa_path).is_file():
-        raise HTTPException(status_code=503, detail="FIREBASE_SERVICE_ACCOUNT_PATH is missing or not found.")
+    sa_json = _clean(getattr(settings, "FIREBASE_SERVICE_ACCOUNT_JSON", ""))
+    cache_key = sa_json[:64] if sa_json else sa_path
+    if not cache_key:
+        raise HTTPException(status_code=503, detail="Firebase service account credentials are not configured.")
 
     now = time.time()
     if (
         _FS_TOKEN_CACHE["token"]
-        and _FS_TOKEN_CACHE["sa_path"] == sa_path
+        and _FS_TOKEN_CACHE["sa_path"] == cache_key
         and now < _FS_TOKEN_CACHE["expires_at"] - 60
     ):
         return _FS_TOKEN_CACHE["token"]
 
-    sa = json.loads(Path(sa_path).read_text(encoding="utf-8"))
+    try:
+        sa = _load_service_account_dict()
+    except FileNotFoundError:
+        raise HTTPException(status_code=503, detail="FIREBASE_SERVICE_ACCOUNT_PATH is missing or not found.")
+    if not sa:
+        raise HTTPException(status_code=503, detail="Firebase service account credentials are empty.")
+
     token_uri = sa.get("token_uri") or "https://oauth2.googleapis.com/token"
     assertion = jwt.encode(
         {
@@ -232,7 +271,7 @@ def _get_firestore_access_token() -> str:
         {
             "token": access_token,
             "expires_at": now + int(payload.get("expires_in", 3600)),
-            "sa_path": sa_path,
+            "sa_path": cache_key,
         }
     )
     return access_token
@@ -296,6 +335,26 @@ def firebase_sign_in(email: str, password: str) -> Dict[str, Any]:
     }
 
 
+def firebase_verify_id_token(id_token: str) -> Dict[str, Any]:
+    """Verify a client Firebase Auth ID token via Identity Toolkit accounts:lookup."""
+    cleaned_tok = (id_token or "").strip()
+    if not cleaned_tok:
+        raise HTTPException(status_code=400, detail="Firebase id_token is required.")
+    data = _identity_request("lookup", {"idToken": cleaned_tok})
+    users = data.get("users") or []
+    if not users:
+        raise HTTPException(status_code=401, detail="Invalid or expired Firebase ID token.")
+    fb_user = users[0]
+    email = (fb_user.get("email") or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=400, detail="Firebase account has no email address.")
+    return {
+        "firebase_uid": fb_user.get("localId") or "",
+        "email": email,
+        "full_name": fb_user.get("displayName") or email.split("@")[0],
+    }
+
+
 def _to_fs_value(val: Any) -> Dict[str, Any]:
     if val is None:
         return {"nullValue": None}
@@ -337,7 +396,7 @@ def _firestore_base_url(project_id: str) -> str:
 
 
 def _firestore_upsert_document(collection: str, doc_id: str, payload: Dict[str, Any]) -> None:
-    if not is_firebase_ready():
+    if not is_firestore_ready():
         return
     project_id = _clean(settings.FIREBASE_PROJECT_ID)
     token = _get_firestore_access_token()
@@ -353,7 +412,7 @@ def _firestore_upsert_document(collection: str, doc_id: str, payload: Dict[str, 
 
 
 def _firestore_create_document(collection: str, payload: Dict[str, Any]) -> None:
-    if not is_firebase_ready():
+    if not is_firestore_ready():
         return
     project_id = _clean(settings.FIREBASE_PROJECT_ID)
     token = _get_firestore_access_token()
@@ -385,7 +444,7 @@ def record_login_event_to_firestore(event_data: Dict[str, Any]) -> None:
 
 def list_login_history_from_firestore(email: str, limit: int = 30) -> Optional[List[Dict[str, Any]]]:
     """Query recent login history events for an account from Cloud Firestore."""
-    if not is_firebase_ready():
+    if not is_firestore_ready():
         return None
     try:
         project_id = _clean(settings.FIREBASE_PROJECT_ID)

@@ -241,7 +241,7 @@ def get_project(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    p = verify_project_access(project_id, current_user, db)
+    p = verify_project_access(project_id, current_user, db, auto_recover=False)
     return _serialize_project(p, db)
 
 
@@ -252,7 +252,7 @@ def update_project(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    p = verify_project_access(project_id, current_user, db)
+    p = verify_project_access(project_id, current_user, db, auto_recover=False)
     for field in ["name", "study_area", "location", "target_crs", "description", "config_json"]:
         val = getattr(req, field)
         if val is not None:
@@ -268,7 +268,7 @@ def delete_project(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    p = verify_project_access(project_id, current_user, db)
+    p = verify_project_access(project_id, current_user, db, auto_recover=False)
     db.delete(p)
     db.commit()
     return {"deleted": True, "project_id": project_id}
