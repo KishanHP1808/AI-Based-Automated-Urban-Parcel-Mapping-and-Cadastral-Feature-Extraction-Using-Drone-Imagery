@@ -769,6 +769,39 @@ def test_ephemeral_sqlite_project_recovery_and_dataset_upload():
         # Explicit GET for nonexistent Project 888 still enforces 404
         assert client.get("/api/projects/888", headers=headers).status_code == 404
 
+        # Upload a JPEG photo (unreferenced) -> confirm Needs GCP Georeferencing -> convert cleanly to GTiff
+        jpg_buf = io.BytesIO()
+        Image.new("RGB", (96, 96), (95, 130, 88)).save(jpg_buf, format="JPEG")
+        r_jpg = client.post(
+            "/api/projects/1/datasets",
+            files={"file": ("drone_shot.jpg", jpg_buf.getvalue(), "image/jpeg")},
+            data={"dataset_kind": "orthophoto", "name": "drone_shot.jpg", "dataset_tag": "USER_DATASET"},
+            headers=headers,
+        )
+        assert r_jpg.status_code == 200
+        jpg_ds = r_jpg.json()
+        assert jpg_ds["georeferencing_required"] is True
+
+        r_georef = client.post(
+            f"/api/datasets/{jpg_ds['id']}/georeference",
+            json={
+                "target_crs": "EPSG:32643",
+                "gcps": [
+                    {"label": "GCP-NW", "pixel_x": 10, "pixel_y": 10, "world_x": 678001.5, "world_y": 1360118.5, "is_checkpoint": False},
+                    {"label": "GCP-NE", "pixel_x": 86, "pixel_y": 10, "world_x": 678012.9, "world_y": 1360118.5, "is_checkpoint": False},
+                    {"label": "GCP-SE", "pixel_x": 86, "pixel_y": 86, "world_x": 678012.9, "world_y": 1360107.1, "is_checkpoint": False},
+                    {"label": "GCP-SW", "pixel_x": 10, "pixel_y": 86, "world_x": 678001.5, "world_y": 1360107.1, "is_checkpoint": False},
+                    {"label": "CHK-C", "pixel_x": 48, "pixel_y": 48, "world_x": 678007.2, "world_y": 1360112.8, "is_checkpoint": True},
+                ],
+            },
+            headers=headers,
+        )
+        assert r_georef.status_code == 200
+        assert r_georef.json()["dataset"]["georeferencing_required"] is False
+        assert r_georef.json()["dataset"]["crs"] == "EPSG:32643"
+        assert r_georef.json()["dataset"]["file_format"] == "tif"
+        assert r_georef.json()["georeference_result"]["gcp_rmse_m"] is not None
+
 
 def test_vercel_services_config_and_runtime_settings(monkeypatch):
     import importlib

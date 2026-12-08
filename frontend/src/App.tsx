@@ -981,7 +981,7 @@ export function App() {
                     onRefreshProjects={refreshProjects}
                   />
                 )}
-                {tab === "upload" && <Upload activeProject={activeProject} />}
+                {tab === "upload" && <Upload activeProject={activeProject} onNavigate={handleSelectNav} />}
                 {tab === "pipeline" && (
                   <Pipeline
                     activeProject={activeProject}

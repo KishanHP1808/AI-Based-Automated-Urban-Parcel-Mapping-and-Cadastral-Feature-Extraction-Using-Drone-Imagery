@@ -82,6 +82,11 @@ def georeference_raster_with_gcps(
         float(coef_y[1]),
         float(coef_y[2]),
     )
+    if abs(affine.determinant) < 1e-12 or abs(affine.a) < 1e-12 or abs(affine.e) < 1e-12:
+        raise ValueError(
+            "GCP coordinates or pixel clicks are collinear/degenerate. "
+            "Place at least 3 well-separated points forming a triangle with distinct X/Y ground coordinates."
+        )
 
     pred_x = src_pts @ coef_x
     pred_y = src_pts @ coef_y

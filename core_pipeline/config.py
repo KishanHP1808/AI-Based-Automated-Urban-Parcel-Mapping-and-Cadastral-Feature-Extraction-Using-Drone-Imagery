@@ -306,9 +306,12 @@ def reproject_geometry(geom: Any, transformer: Any) -> Any:
 
 
 def sanitize_gtiff_profile(profile: Dict[str, Any]) -> Dict[str, Any]:
-    """Drop conflicting block-size keys when tiled=False so GDAL avoids CPLE_IllegalArg warnings."""
+    """Drop conflicting driver keys (e.g. JPEG YCbCr photometric or untiled block sizes) for deflate GTiff."""
     clean = dict(profile)
     if not clean.get("tiled"):
         clean.pop("blockxsize", None)
         clean.pop("blockysize", None)
+    if str(clean.get("photometric", "")).lower() in {"ycbcr", "palette"}:
+        clean.pop("photometric", None)
+    clean.pop("interleave", None)
     return clean

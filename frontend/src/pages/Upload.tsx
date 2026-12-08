@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, Compass, UploadCloud } from "lucide-react";
+import { AlertCircle, ArrowRight, CheckCircle2, Compass, Crosshair, Loader2, Trash2, UploadCloud } from "lucide-react";
 import { EmptyState, PageHeader } from "../components/CommandPrimitives";
 import { SwipeComparison } from "../components/SwipeComparison";
 import { api } from "../services/api";
@@ -7,6 +7,7 @@ import { DatasetDTO, ProjectDTO } from "../types";
 
 interface Props {
   activeProject: ProjectDTO | null;
+  onNavigate?: (tab: string) => void;
 }
 
 const SERVERLESS_SOFT_LIMIT_BYTES = 3.9 * 1024 * 1024;
@@ -55,7 +56,7 @@ async function optimizePlainImageIfOversized(
   }
 }
 
-export const Upload: React.FC<Props> = ({ activeProject }) => {
+export const Upload: React.FC<Props> = ({ activeProject, onNavigate }) => {
   const [datasets, setDatasets] = useState<DatasetDTO[]>([]);
   const [datasetKind, setDatasetKind] = useState("orthophoto");
   const [datasetTag, setDatasetTag] = useState("USER_DATASET");
@@ -71,6 +72,10 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
     Array<{ label: string; pixel_x: number; pixel_y: number; world_x: number; world_y: number; is_checkpoint: boolean }>
   >([]);
   const [targetCrs, setTargetCrs] = useState("EPSG:32643");
+  const [originX, setOriginX] = useState(678000);
+  const [originY, setOriginY] = useState(1360120);
+  const [gsdM, setGsdM] = useState(0.15);
+  const [georefBusy, setGeorefBusy] = useState(false);
   const [georefResult, setGeorefResult] = useState<any>(null);
 
   // Optional Roboflow dataset import state
@@ -153,33 +158,70 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
   const handleImageClickForGcp = (e: React.MouseEvent<HTMLImageElement>) => {
     if (!selectedDs) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const relX = (e.clientX - rect.left) / rect.width;
-    const relY = (e.clientY - rect.top) / rect.height;
-    const px = Math.round(relX * (selectedDs.width_px || 800));
-    const py = Math.round(relY * (selectedDs.height_px || 800));
+    const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(rect.width, 1)));
+    const relY = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(rect.height, 1)));
+    const imgW = selectedDs.width_px || e.currentTarget.naturalWidth || 800;
+    const imgH = selectedDs.height_px || e.currentTarget.naturalHeight || 800;
+    const px = Math.round(relX * imgW);
+    const py = Math.round(relY * imgH);
+    const stepGsd = Number.isFinite(gsdM) && gsdM > 0 ? gsdM : 0.15;
     setGcps((prev) => [
       ...prev,
       {
         label: `GCP-${prev.length + 1}`,
         pixel_x: px,
         pixel_y: py,
-        world_x: 678000 + px * 0.15,
-        world_y: 1360120 - py * 0.15,
-        is_checkpoint: prev.length >= 4,
+        world_x: Number((originX + px * stepGsd).toFixed(2)),
+        world_y: Number((originY - py * stepGsd).toFixed(2)),
+        is_checkpoint: prev.filter((item) => !item.is_checkpoint).length >= 4,
       },
     ]);
   };
 
-  const handleRunGeoref = async () => {
+  const handlePlaceCornerGcps = () => {
     if (!selectedDs) return;
     setError(null);
+    const w = selectedDs.width_px || 800;
+    const h = selectedDs.height_px || 800;
+    const stepGsd = Number.isFinite(gsdM) && gsdM > 0 ? gsdM : 0.15;
+    const coords: Array<[string, number, number, boolean]> = [
+      ["GCP-NW", Math.round(w * 0.12), Math.round(h * 0.12), false],
+      ["GCP-NE", Math.round(w * 0.88), Math.round(h * 0.12), false],
+      ["GCP-SE", Math.round(w * 0.88), Math.round(h * 0.88), false],
+      ["GCP-SW", Math.round(w * 0.12), Math.round(h * 0.88), false],
+      ["CHK-C", Math.round(w * 0.5), Math.round(h * 0.5), true],
+    ];
+    setGcps(
+      coords.map(([label, px, py, isCp]) => ({
+        label,
+        pixel_x: px,
+        pixel_y: py,
+        world_x: Number((originX + px * stepGsd).toFixed(2)),
+        world_y: Number((originY - py * stepGsd).toFixed(2)),
+        is_checkpoint: isCp,
+      }))
+    );
+  };
+
+  const handleRunGeoref = async () => {
+    if (!selectedDs || georefBusy) return;
+    const nonCheckpoint = gcps.filter((g) => !g.is_checkpoint);
+    if (nonCheckpoint.length < 3) {
+      setError("Add at least 3 non-checkpoint GCPs (or click 'Place 4 Corner GCPs') before georeferencing.");
+      return;
+    }
+    setError(null);
+    setGeorefBusy(true);
     try {
       const res = await api.georeferenceDataset(selectedDs.id, { target_crs: targetCrs, gcps });
       setGeorefResult(res.georeference_result);
+      setGcps([]);
       await loadDatasets();
       setSelectedDs(res.dataset);
     } catch (ex: any) {
-      setError(ex.message);
+      setError(ex?.message || "GCP georeferencing failed.");
+    } finally {
+      setGeorefBusy(false);
     }
   };
 
@@ -317,7 +359,11 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
               return (
                 <div
                   key={d.id}
-                  onClick={() => setSelectedDs(d)}
+                  onClick={() => {
+                    setSelectedDs(d);
+                    setGcps([]);
+                    setGeorefResult(null);
+                  }}
                   className={`cursor-pointer rounded-xl p-3 text-xs transition ${
                     active
                       ? "geo-panel-beige ring-2 ring-[#8B45F7]/70"
@@ -411,20 +457,91 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
               {/* Interactive GCP Georeferencing Workflow */}
               {selectedDs.georeferencing_required && (
                 <div className="rounded-xl border border-amber-500/45 bg-amber-950/25 p-4 space-y-3">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-amber-200">
-                    <Compass className="h-4 w-4" />
-                    Missing Spatial Reference — Interactive GCP Georeferencing Required
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-amber-200">
+                      <Compass className="h-4 w-4" />
+                      Missing Spatial Reference — GCP Georeferencing Procedure
+                    </div>
+                    <span className="rounded-full border border-amber-400/40 bg-amber-950/60 px-2.5 py-0.5 text-[10px] font-mono text-amber-200">
+                      Plain JPG/PNG detected (no GeoTIFF CRS)
+                    </span>
                   </div>
-                  <p className="text-xs text-[#D5CCB9]">
-                    Click at least 3 landmarks on the image below to capture pixel coordinates, edit their ground CRS
-                    coordinates (plus optional held-out checkpoints), and run Affine + Checkpoint RMSE georeferencing.
+                  <p className="text-xs text-[#D5CCB9] leading-relaxed">
+                    Raw drone photos lack embedded map coordinates. <b>1)</b> Click 3+ separated landmarks directly on the
+                    image (or click <b>Place 4 Corner GCPs</b> below for local/demo calibration),{" "}
+                    <b>2)</b> enter or verify their ground Easting/Northing in {targetCrs}, and{" "}
+                    <b>3)</b> click <b>Georeference &amp; Compute RMSE</b> to convert into a mapped GeoTIFF for the 6-stage pipeline.
                   </p>
-                  <img
-                    src={api.previewImageUrl(selectedDs.id, "original")}
-                    alt="Click to add GCP"
-                    onClick={handleImageClickForGcp}
-                    className="w-full max-h-64 object-contain rounded-lg border border-[#E9E2D3]/20 cursor-crosshair bg-[#15241E]"
-                  />
+
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] bg-[#15241E]/80 border border-[#E9E2D3]/15 rounded-xl p-2.5">
+                    <label className="text-[#D5CCB9]">
+                      Origin Easting (m):
+                      <input
+                        type="number"
+                        step="1"
+                        value={originX}
+                        onChange={(e) => setOriginX(Number(e.target.value))}
+                        className="geo-input ml-1.5 w-24 rounded px-1.5 py-0.5 font-mono"
+                      />
+                    </label>
+                    <label className="text-[#D5CCB9]">
+                      Origin Northing (m):
+                      <input
+                        type="number"
+                        step="1"
+                        value={originY}
+                        onChange={(e) => setOriginY(Number(e.target.value))}
+                        className="geo-input ml-1.5 w-24 rounded px-1.5 py-0.5 font-mono"
+                      />
+                    </label>
+                    <label className="text-[#D5CCB9]">
+                      GSD (m/px):
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={gsdM}
+                        onChange={(e) => setGsdM(Number(e.target.value))}
+                        className="geo-input ml-1.5 w-16 rounded px-1.5 py-0.5 font-mono"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handlePlaceCornerGcps}
+                      className="geo-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold text-[#C49BFF]"
+                    >
+                      <Crosshair className="h-3.5 w-3.5" />
+                      Place 4 Corner GCPs
+                    </button>
+                  </div>
+
+                  <div className="flex justify-center rounded-lg border border-[#E9E2D3]/20 bg-[#15241E] p-2 overflow-hidden">
+                    <div className="relative inline-block">
+                      <img
+                        src={api.previewImageUrl(selectedDs.id, "original")}
+                        alt="Click image landmarks to place GCP pins"
+                        onClick={handleImageClickForGcp}
+                        className="block max-w-full max-h-72 w-auto h-auto select-none cursor-crosshair rounded"
+                      />
+                      {gcps.map((g, idx) => {
+                        const leftPct = Math.max(0, Math.min(100, (g.pixel_x / Math.max(selectedDs.width_px || 800, 1)) * 100));
+                        const topPct = Math.max(0, Math.min(100, (g.pixel_y / Math.max(selectedDs.height_px || 800, 1)) * 100));
+                        return (
+                          <div
+                            key={`${g.label}-${idx}`}
+                            title={`${g.label} (${g.pixel_x}, ${g.pixel_y})`}
+                            style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                            className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 flex h-5 min-w-5 items-center justify-center rounded-full border border-white px-1 text-[9px] font-bold shadow ${
+                              g.is_checkpoint ? "bg-amber-500 text-[#13211C]" : "bg-[#8B45F7] text-white"
+                            }`}
+                          >
+                            {idx + 1}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div className="flex flex-wrap items-center gap-3 text-xs">
                     <label className="text-[#E9E2D3]">
                       Target CRS:
@@ -435,17 +552,28 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
                       />
                     </label>
                     <button
+                      type="button"
                       onClick={handleRunGeoref}
-                      className="geo-btn-primary rounded-lg px-3 py-1.5 font-semibold"
+                      disabled={georefBusy || gcps.filter((g) => !g.is_checkpoint).length < 3}
+                      className="geo-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold disabled:opacity-55"
                     >
-                      Georeference &amp; Compute RMSE ({gcps.length} pts)
+                      {georefBusy ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Georeferencing...
+                        </>
+                      ) : (
+                        <>Georeference &amp; Compute RMSE ({gcps.length} pts)</>
+                      )}
                     </button>
-                    <button
-                      onClick={() => setGcps([])}
-                      className="geo-btn-secondary rounded-lg px-2.5 py-1.5"
-                    >
-                      Clear GCPs
-                    </button>
+                    {gcps.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setGcps([])}
+                        className="geo-btn-secondary rounded-lg px-2.5 py-1.5"
+                      >
+                        Clear GCPs
+                      </button>
+                    )}
                   </div>
 
                   {gcps.length > 0 && (
@@ -459,6 +587,7 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
                             <th>World X (Easting)</th>
                             <th>World Y (Northing)</th>
                             <th>Checkpoint?</th>
+                            <th />
                           </tr>
                         </thead>
                         <tbody>
@@ -505,18 +634,40 @@ export const Upload: React.FC<Props> = ({ activeProject }) => {
                                   className="accent-[#8B45F7]"
                                 />
                               </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  onClick={() => setGcps((prev) => prev.filter((_, i) => i !== idx))}
+                                  className="rounded p-1 text-[#C9C1B1] hover:text-red-300"
+                                  title="Remove GCP"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                     </div>
                   )}
+                </div>
+              )}
 
-                  {georefResult && (
-                    <div className="rounded-lg bg-emerald-950/50 border border-emerald-500/40 p-2.5 text-xs text-emerald-200">
-                      Georeferencing Complete — GCP RMSE: <b>{georefResult.gcp_rmse_m} m</b> | Held-out Checkpoint RMSE:{" "}
-                      <b>{georefResult.checkpoint_rmse_xy_m ?? "N/A (no checkpoints)"} m</b>
-                    </div>
+              {georefResult && (
+                <div className="rounded-xl bg-emerald-950/50 border border-emerald-500/45 p-3 text-xs text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-semibold text-emerald-100">Georeferencing Complete ({selectedDs.crs})</span>
+                    {" — "}GCP RMSE: <b>{georefResult.gcp_rmse_m} m</b> | Held-out Checkpoint RMSE:{" "}
+                    <b>{georefResult.checkpoint_rmse_xy_m ?? "N/A (no checkpoints)"} m</b>
+                  </div>
+                  {onNavigate && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate("pipeline")}
+                      className="geo-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                    >
+                      Proceed to 6-Stage Pipeline <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
                   )}
                 </div>
               )}
