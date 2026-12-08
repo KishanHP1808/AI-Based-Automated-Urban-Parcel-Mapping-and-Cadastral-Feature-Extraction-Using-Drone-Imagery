@@ -152,7 +152,7 @@ async function apiFetch<T>(
         continue;
       }
       if (err?.name === "AbortError") {
-        throw new Error("Server timed out while waking up. Please try again.");
+        throw new Error("Request timed out waiting for server or external API. Please try again.");
       }
       throw err;
     } finally {
@@ -262,7 +262,8 @@ export const api = {
   systemHardware: () => apiFetch<any>("/system/hardware"),
   dashboardStats: () => apiFetch<any>("/dashboard/stats"),
   getIntegrationsStatus: () => apiFetch<any>("/integrations/status"),
-  validateIntegrations: () => apiFetch<any>("/integrations/validate", { method: "POST" }),
+  validateIntegrations: () =>
+    apiFetch<any>("/integrations/validate", { method: "POST" }, { timeoutMs: 45000 }),
   getBasemapConfig: () => apiFetch<any>("/basemaps/config"),
   searchLocation: (q: string, limit = 5) =>
     apiFetch<{

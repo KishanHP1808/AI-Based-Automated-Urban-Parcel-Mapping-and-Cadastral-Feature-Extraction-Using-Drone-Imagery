@@ -935,19 +935,26 @@ def validate_local_pipeline_config() -> Dict[str, Any]:
 
 def get_all_integrations_status(live: bool = False) -> Dict[str, Any]:
     """Collect validation status for local engine, database, and all optional external APIs."""
-    items = [
-        validate_local_pipeline_config(),
-        validate_database_config(live=live),
-        validate_firebase_config(live=live),
-        validate_maptiler_config(live=live),
-        validate_huggingface_config(live=live),
-        validate_roboflow_config(live=live),
-        validate_nvidia_config(live=live),
-        validate_google_maps_config(live=live),
-        validate_google_maps_js_config(live=live),
-        validate_geoapify_config(live=live),
-        validate_gee_config(live=live),
+    checks = [
+        lambda: validate_local_pipeline_config(),
+        lambda: validate_database_config(live=live),
+        lambda: validate_firebase_config(live=live),
+        lambda: validate_maptiler_config(live=live),
+        lambda: validate_huggingface_config(live=live),
+        lambda: validate_roboflow_config(live=live),
+        lambda: validate_nvidia_config(live=live),
+        lambda: validate_google_maps_config(live=live),
+        lambda: validate_google_maps_js_config(live=live),
+        lambda: validate_geoapify_config(live=live),
+        lambda: validate_gee_config(live=live),
     ]
+    if live:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            items = list(pool.map(lambda fn: fn(), checks))
+    else:
+        items = [fn() for fn in checks]
     errors = [f"{it['name']}: {it['message']}" for it in items if it["valid"] is False]
     warnings: List[str] = []
     if is_placeholder_value(settings.SECRET_KEY):

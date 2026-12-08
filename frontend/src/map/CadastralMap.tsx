@@ -160,7 +160,7 @@ function buildBasemapOptions(maptilerAvailable: boolean, token: string | null): 
       description: "Fast Direct Satellite: Esri World Imagery",
       kind: "tile",
       url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-      options: { maxZoom: 22, maxNativeZoom: 18, keepBuffer: 2, updateWhenZooming: false, detectRetina: true, attribution: "Esri World Imagery" },
+      options: { maxZoom: 22, maxNativeZoom: 18, keepBuffer: 2, updateWhenZooming: false, detectRetina: false, attribution: "Esri World Imagery" },
     },
     {
       id: "osm",
@@ -168,7 +168,7 @@ function buildBasemapOptions(maptilerAvailable: boolean, token: string | null): 
       description: "Fast Streets & Surroundings: OpenStreetMap",
       kind: "tile",
       url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-      options: { maxZoom: 22, maxNativeZoom: 19, keepBuffer: 2, updateWhenZooming: false, detectRetina: true, attribution: "OpenStreetMap" },
+      options: { maxZoom: 22, maxNativeZoom: 19, keepBuffer: 2, updateWhenZooming: false, detectRetina: false, attribution: "OpenStreetMap" },
     },
     {
       id: "local",
