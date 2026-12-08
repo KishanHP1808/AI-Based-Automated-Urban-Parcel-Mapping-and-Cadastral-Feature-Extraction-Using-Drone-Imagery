@@ -1,13 +1,10 @@
 import React, { Component, lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   Activity,
-  AlertTriangle,
   BarChart3,
-  BrainCircuit,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
-  Compass,
   Eye,
   EyeOff,
   FileText,
@@ -29,7 +26,6 @@ import {
 import { PageHeader } from "./components/CommandPrimitives";
 import { RotatingEarthBackground } from "./components/RotatingEarthBackground";
 
-const Alignment = lazy(() => import("./pages/Alignment").then((m) => ({ default: m.Alignment })));
 const Analysis = lazy(() => import("./pages/Analysis").then((m) => ({ default: m.Analysis })));
 const Dashboard = lazy(() => import("./pages/Dashboard").then((m) => ({ default: m.Dashboard })));
 const Experiments = lazy(() => import("./pages/Experiments").then((m) => ({ default: m.Experiments })));
@@ -37,9 +33,7 @@ const MapWorkspace = lazy(() => import("./pages/MapWorkspace").then((m) => ({ de
 const Pipeline = lazy(() => import("./pages/Pipeline").then((m) => ({ default: m.Pipeline })));
 const Projects = lazy(() => import("./pages/Projects").then((m) => ({ default: m.Projects })));
 const Reports = lazy(() => import("./pages/Reports").then((m) => ({ default: m.Reports })));
-const Review = lazy(() => import("./pages/Review").then((m) => ({ default: m.Review })));
 const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
-const Training = lazy(() => import("./pages/Training").then((m) => ({ default: m.Training })));
 const Upload = lazy(() => import("./pages/Upload").then((m) => ({ default: m.Upload })));
 const ApplicationTracker = lazy(() =>
   import("./components/ApplicationTracker").then((m) => ({ default: m.ApplicationTracker }))
@@ -112,11 +106,8 @@ const NAV_ITEMS = [
   { id: "projects", label: "Projects", icon: FolderKanban },
   { id: "upload", label: "Upload & GCP", icon: UploadCloud },
   { id: "pipeline", label: "Pipeline Runner", icon: Activity },
-  { id: "review", label: "Review & Alerts", icon: AlertTriangle },
-  { id: "alignment", label: "Alignment (ICP/LSA)", icon: Compass },
   { id: "analysis", label: "Quality & Time Saved", icon: BarChart3 },
   { id: "experiments", label: "Evaluation & Ablation", icon: FlaskConical },
-  { id: "training", label: "RF Training", icon: BrainCircuit },
   { id: "reports", label: "Exports & Reports", icon: FileText },
   { id: "tracker", label: "Application Tracker", icon: ClipboardList },
   { id: "settings", label: "Settings", icon: SettingsIcon },
@@ -1015,13 +1006,10 @@ export function App() {
                     onSelectRun={setActiveRun}
                   />
                 )}
-                {tab === "review" && <Review activeRun={activeRun} onNavigate={handleSelectNav} />}
-                {tab === "alignment" && <Alignment activeRun={activeRun} />}
                 {tab === "analysis" && <Analysis activeRun={activeRun} />}
                 {tab === "experiments" && (
                   <Experiments activeProject={activeProject} activeRun={activeRun} />
                 )}
-                {tab === "training" && <Training />}
                 {tab === "reports" && <Reports activeRun={activeRun} />}
                 {tab === "tracker" && (
                   <div className="space-y-6">

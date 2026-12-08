@@ -167,7 +167,7 @@ const SCHEME_FAQS: SchemeFaqItem[] = [
       "occlusion", "tree", "canopy", "shadow", "overhang", "svamitva", "field",
       "verify", "ground", "red", "dashed", "uncertain",
     ],
-    recommendedAction: { label: "Inspect Review & Alerts", tab: "review" },
+    recommendedAction: { label: "Inspect in Map Workspace", tab: "map" },
   },
   {
     id: "dilrmp-ulpin",
@@ -195,7 +195,7 @@ const SCHEME_FAQS: SchemeFaqItem[] = [
       "legacy", "mismatch", "shift", "split", "merge", "dilrmp", "reconcile",
       "old map", "digitize", "icp", "lsa", "alignment", "area",
     ],
-    recommendedAction: { label: "View Alignment (ICP/LSA)", tab: "alignment" },
+    recommendedAction: { label: "Inspect on Map Workspace", tab: "map" },
   },
   {
     id: "karnataka-bhoomi-eswathu",
