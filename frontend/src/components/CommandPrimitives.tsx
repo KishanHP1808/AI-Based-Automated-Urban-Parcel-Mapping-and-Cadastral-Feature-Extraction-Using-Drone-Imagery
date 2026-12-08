@@ -94,13 +94,13 @@ export const MetricCard: React.FC<MetricCardProps> = ({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div
-            className={`text-[11px] font-medium uppercase tracking-wider truncate ${
+            className={`text-[10.5px] leading-snug font-medium uppercase tracking-wider ${
               isBeige ? "text-[#3B5248]" : "text-[#C9C1B1]"
             }`}
           >
             {label}
           </div>
-          <div className={`mt-1.5 text-2xl font-bold tracking-tight ${valueColor}`}>
+          <div className={`mt-1.5 text-xl sm:text-2xl font-bold tracking-tight whitespace-nowrap ${valueColor}`}>
             {value}
           </div>
           {context && (

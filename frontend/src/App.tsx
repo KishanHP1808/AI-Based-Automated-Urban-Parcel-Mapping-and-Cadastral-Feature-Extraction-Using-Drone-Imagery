@@ -622,8 +622,11 @@ export function App() {
           <form onSubmit={handleAuth} className="space-y-3.5 text-xs">
             {authMode === "register" && (
               <div className="space-y-1">
-                <label className="block text-[11px] font-medium text-[#E9E2D3]">Full Name</label>
+                <label htmlFor="auth-full-name" className="block text-[11px] font-medium text-[#E9E2D3]">Full Name</label>
                 <input
+                  id="auth-full-name"
+                  name="fullName"
+                  autoComplete="name"
                   required
                   placeholder="Full Name"
                   value={fullName}
@@ -633,8 +636,11 @@ export function App() {
               </div>
             )}
             <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-[#E9E2D3]">Institutional Email</label>
+              <label htmlFor="auth-email" className="block text-[11px] font-medium text-[#E9E2D3]">Institutional Email</label>
               <input
+                id="auth-email"
+                name="email"
+                autoComplete="email"
                 required
                 disabled={authSubmitting}
                 type="email"
@@ -645,9 +651,12 @@ export function App() {
               />
             </div>
             <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-[#E9E2D3]">Password</label>
+              <label htmlFor="auth-password" className="block text-[11px] font-medium text-[#E9E2D3]">Password</label>
               <div className="relative">
                 <input
+                  id="auth-password"
+                  name="password"
+                  autoComplete={authMode === "login" ? "current-password" : "new-password"}
                   required
                   disabled={authSubmitting}
                   type={showPassword ? "text" : "password"}
@@ -666,8 +675,10 @@ export function App() {
                 </button>
               </div>
             </div>
-            <label className="flex items-center gap-2 text-[11px] text-[#E9E2D3] cursor-pointer select-none">
+            <label htmlFor="auth-remember-device" className="flex items-center gap-2 text-[11px] text-[#E9E2D3] cursor-pointer select-none">
               <input
+                id="auth-remember-device"
+                name="rememberDevice"
                 type="checkbox"
                 disabled={authSubmitting}
                 checked={rememberDevice}
@@ -981,13 +992,20 @@ export function App() {
                     onRefreshProjects={refreshProjects}
                   />
                 )}
-                {tab === "upload" && <Upload activeProject={activeProject} onNavigate={handleSelectNav} />}
+                {tab === "upload" && (
+                  <Upload
+                    activeProject={activeProject}
+                    onNavigate={handleSelectNav}
+                    onRefreshProjects={refreshProjects}
+                  />
+                )}
                 {tab === "pipeline" && (
                   <Pipeline
                     activeProject={activeProject}
                     activeRun={activeRun}
                     onSelectRun={setActiveRun}
                     onNavigate={handleSelectNav}
+                    onRefreshProjects={refreshProjects}
                   />
                 )}
                 {tab === "map" && (

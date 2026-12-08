@@ -196,7 +196,7 @@ export const Dashboard: React.FC<Props> = ({
               accent="danger"
             />
             <MetricCard
-              label="Avg Pipeline Runtime"
+              label="Avg Runtime"
               value={stats?.avg_processing_time_sec != null ? `${stats.avg_processing_time_sec} s` : "No runs"}
               icon={Clock}
               tone="beige"

@@ -8,6 +8,7 @@ import { DatasetDTO, ProjectDTO } from "../types";
 interface Props {
   activeProject: ProjectDTO | null;
   onNavigate?: (tab: string) => void;
+  onRefreshProjects?: () => Promise<void>;
 }
 
 const SERVERLESS_SOFT_LIMIT_BYTES = 3.9 * 1024 * 1024;
@@ -56,7 +57,7 @@ async function optimizePlainImageIfOversized(
   }
 }
 
-export const Upload: React.FC<Props> = ({ activeProject, onNavigate }) => {
+export const Upload: React.FC<Props> = ({ activeProject, onNavigate, onRefreshProjects }) => {
   const [datasets, setDatasets] = useState<DatasetDTO[]>([]);
   const [datasetKind, setDatasetKind] = useState("orthophoto");
   const [datasetTag, setDatasetTag] = useState("USER_DATASET");
@@ -132,6 +133,7 @@ export const Upload: React.FC<Props> = ({ activeProject, onNavigate }) => {
       );
       setUploadPct(null);
       await loadDatasets();
+      await onRefreshProjects?.();
       setSelectedDs(ds);
     } catch (ex: any) {
       setUploadPct(null);
@@ -147,6 +149,7 @@ export const Upload: React.FC<Props> = ({ activeProject, onNavigate }) => {
     try {
       await api.loadSynthetic(activeProject.id, 42);
       await loadDatasets();
+      await onRefreshProjects?.();
       setUploadNote("Attached SYNTHETIC_TEST_ONLY test bundle (Orthophoto + DSM + Legacy Cadastral + Ground Truth).");
     } catch (ex: any) {
       setError(ex?.message || "Could not load synthetic bundle.");
@@ -217,6 +220,7 @@ export const Upload: React.FC<Props> = ({ activeProject, onNavigate }) => {
       setGeorefResult(res.georeference_result);
       setGcps([]);
       await loadDatasets();
+      await onRefreshProjects?.();
       setSelectedDs(res.dataset);
     } catch (ex: any) {
       setError(ex?.message || "GCP georeferencing failed.");

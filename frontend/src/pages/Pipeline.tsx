@@ -9,6 +9,7 @@ interface Props {
   activeRun: RunDTO | null;
   onSelectRun: (r: RunDTO) => void;
   onNavigate: (tab: string) => void;
+  onRefreshProjects?: () => Promise<void>;
 }
 
 export const Pipeline: React.FC<Props> = ({
@@ -16,6 +17,7 @@ export const Pipeline: React.FC<Props> = ({
   activeRun,
   onSelectRun,
   onNavigate,
+  onRefreshProjects,
 }) => {
   const [datasets, setDatasets] = useState<DatasetDTO[]>([]);
   const [runs, setRuns] = useState<RunDTO[]>([]);
@@ -118,6 +120,7 @@ export const Pipeline: React.FC<Props> = ({
       });
       onSelectRun(r);
       await loadData();
+      await onRefreshProjects?.();
     } catch (ex: any) {
       setError(ex.message);
     } finally {
