@@ -25,7 +25,7 @@ async function optimizePlainImageIfOversized(
   file: File
 ): Promise<{ file: File; optimizedNote: string | null }> {
   const serverless = isCloudServerlessHost();
-  const softLimit = serverless ? 1.8 * 1024 * 1024 : LOCAL_SOFT_LIMIT_BYTES;
+  const softLimit = serverless ? 600 * 1024 : LOCAL_SOFT_LIMIT_BYTES;
   const lower = file.name.toLowerCase();
   const isPlainImage = lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png");
 
@@ -50,7 +50,7 @@ async function optimizePlainImageIfOversized(
       el.onerror = () => reject(new Error("Could not decode image preview."));
       el.src = bitmapUrl;
     });
-    const maxDim = serverless ? 1600 : 2048;
+    const maxDim = serverless ? 1280 : 2048;
     const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round((img.width || 1) * scale));
@@ -60,9 +60,9 @@ async function optimizePlainImageIfOversized(
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
     let blob: Blob | null = null;
-    for (const q of [0.85, 0.72]) {
+    for (const q of [0.8, 0.68]) {
       blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), "image/jpeg", q));
-      if (blob && (!serverless || blob.size <= 2.8 * 1024 * 1024)) break;
+      if (blob && (!serverless || blob.size <= 900 * 1024)) break;
     }
     if (!blob || blob.size >= file.size) return { file, optimizedNote: null };
     const cleanBase = file.name.replace(/\.(png|jpe?g)$/i, "");
