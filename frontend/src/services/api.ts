@@ -384,6 +384,7 @@ export const api = {
         form.append("dataset_tag", datasetTag);
 
         xhr.open("POST", `${API_BASE}/projects/${projectId}/datasets`);
+        xhr.timeout = 90000;
         const token = getToken();
         if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
         const ctxHeaders = projectContextHeaders(projectId);
@@ -414,7 +415,14 @@ export const api = {
             reject(new HttpError(xhr.status, detail || "Upload failed"));
           }
         };
-        xhr.onerror = () => reject(new Error("Network error during upload"));
+        xhr.ontimeout = () =>
+          reject(new Error("Upload timed out waiting for server response. Try a smaller file or run locally."));
+        xhr.onerror = () =>
+          reject(
+            new Error(
+              "Network error during upload — check internet connection or confirm server is running (on Vercel, keep GeoTIFFs under 4.5 MB)."
+            )
+          );
         xhr.send(form);
       });
 

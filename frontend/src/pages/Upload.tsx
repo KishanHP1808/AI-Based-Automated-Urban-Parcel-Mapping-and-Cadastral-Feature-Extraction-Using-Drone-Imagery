@@ -11,14 +11,34 @@ interface Props {
   onRefreshProjects?: () => Promise<void>;
 }
 
-const SERVERLESS_SOFT_LIMIT_BYTES = 3.9 * 1024 * 1024;
+const VERCEL_SAFE_MAX_BYTES = 4.2 * 1024 * 1024;
+const LOCAL_SOFT_LIMIT_BYTES = 8 * 1024 * 1024;
+
+function isCloudServerlessHost(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    !["localhost", "127.0.0.1", "0.0.0.0"].includes(window.location.hostname)
+  );
+}
 
 async function optimizePlainImageIfOversized(
   file: File
 ): Promise<{ file: File; optimizedNote: string | null }> {
+  const serverless = isCloudServerlessHost();
+  const softLimit = serverless ? 1.8 * 1024 * 1024 : LOCAL_SOFT_LIMIT_BYTES;
   const lower = file.name.toLowerCase();
   const isPlainImage = lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png");
-  if (!isPlainImage || file.size <= SERVERLESS_SOFT_LIMIT_BYTES || typeof document === "undefined") {
+
+  if (!isPlainImage) {
+    if (serverless && file.size > VERCEL_SAFE_MAX_BYTES) {
+      throw new Error(
+        `File '${file.name}' (${(file.size / 1048576).toFixed(1)} MB) exceeds Vercel's 4.5 MB serverless limit. Run locally on http://127.0.0.1:8000 for GeoTIFF/vector uploads up to 500 MB.`
+      );
+    }
+    return { file, optimizedNote: null };
+  }
+
+  if (file.size <= softLimit || typeof document === "undefined") {
     return { file, optimizedNote: null };
   }
 
@@ -30,7 +50,7 @@ async function optimizePlainImageIfOversized(
       el.onerror = () => reject(new Error("Could not decode image preview."));
       el.src = bitmapUrl;
     });
-    const maxDim = 2048;
+    const maxDim = serverless ? 1600 : 2048;
     const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round((img.width || 1) * scale));
@@ -38,9 +58,12 @@ async function optimizePlainImageIfOversized(
     const ctx = canvas.getContext("2d");
     if (!ctx) return { file, optimizedNote: null };
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.88)
-    );
+
+    let blob: Blob | null = null;
+    for (const q of [0.85, 0.72]) {
+      blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), "image/jpeg", q));
+      if (blob && (!serverless || blob.size <= 2.8 * 1024 * 1024)) break;
+    }
     if (!blob || blob.size >= file.size) return { file, optimizedNote: null };
     const cleanBase = file.name.replace(/\.(png|jpe?g)$/i, "");
     const resizedFile = new File([blob], `${cleanBase}_opt.jpg`, { type: "image/jpeg" });
@@ -48,7 +71,7 @@ async function optimizePlainImageIfOversized(
       file: resizedFile,
       optimizedNote: `Optimized ${file.name} (${(file.size / 1048576).toFixed(1)} MB -> ${(
         resizedFile.size / 1048576
-      ).toFixed(1)} MB) for smooth cloud upload.`,
+      ).toFixed(1)} MB) for fast upload.`,
     };
   } catch {
     return { file, optimizedNote: null };

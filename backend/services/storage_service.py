@@ -95,21 +95,38 @@ def inspect_uploaded_dataset(
                 rgb, _, _ = read_rgb_and_transform(file_path)
                 iq, shadow_mask = compute_image_quality(rgb)
                 quality_dict = iq.__dict__
-                # Generate side-by-side preview images next to uploaded raster
+                # Generate compact web preview images next to uploaded raster without slowing serverless uploads
                 prev_dir = file_path.parent / f"{file_path.stem}_previews"
                 prev_dir.mkdir(exist_ok=True)
-                enh = enhance_orthophoto(rgb, PipelineConfig())
+                ph, pw = rgb.shape[:2]
+                prev_scale = min(1.0, 1024.0 / max(ph, pw, 1))
+                prev_rgb = (
+                    cv2.resize(rgb, (max(1, int(pw * prev_scale)), max(1, int(ph * prev_scale))), interpolation=cv2.INTER_AREA)
+                    if prev_scale < 1.0
+                    else rgb
+                )
+                prev_shadow = (
+                    cv2.resize(
+                        (shadow_mask * 255).astype(np.uint8),
+                        (prev_rgb.shape[1], prev_rgb.shape[0]),
+                        interpolation=cv2.INTER_NEAREST,
+                    )
+                    if prev_scale < 1.0
+                    else (shadow_mask * 255).astype(np.uint8)
+                )
+                enh = enhance_orthophoto(prev_rgb, PipelineConfig())
+                png_flags = [cv2.IMWRITE_PNG_COMPRESSION, 3]
                 for name, arr in [
-                    ("original.png", rgb),
+                    ("original.png", prev_rgb),
                     ("enhanced.png", enh["enhanced_rgb"]),
                     ("edge_map.png", enh["edge_map"]),
-                    ("shadow_map.png", (shadow_mask * 255).astype(np.uint8)),
+                    ("shadow_map.png", prev_shadow),
                 ]:
                     p_out = prev_dir / name
                     if arr.ndim == 2:
-                        cv2.imwrite(str(p_out), arr)
+                        cv2.imwrite(str(p_out), arr, png_flags)
                     else:
-                        cv2.imwrite(str(p_out), cv2.cvtColor(arr, cv2.COLOR_RGB2BGR))
+                        cv2.imwrite(str(p_out), cv2.cvtColor(arr, cv2.COLOR_RGB2BGR), png_flags)
             except Exception as exc:
                 quality_dict = {"warning": f"Preview generation skipped: {exc}"}
 
