@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -217,6 +218,49 @@ def validate_shapefile_bundle(path: Path) -> Dict[str, Any]:
     }
 
 
+def safe_extract_zip(
+    zip_path: str | Path,
+    dest_dir: str | Path,
+    *,
+    max_files: int = 2000,
+    max_total_bytes: int = 512 * 1024 * 1024,
+) -> List[Path]:
+    """Safely extract a ZIP archive preventing ZipSlip traversal, symlinks, and ZipBombs."""
+    src = Path(zip_path)
+    dest_root = Path(dest_dir).resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    extracted: List[Path] = []
+    total_written = 0
+    chunk_size = 64 * 1024
+
+    with zipfile.ZipFile(src, "r") as zf:
+        for member in zf.infolist():
+            if member.is_dir():
+                continue
+            # Reject POSIX symlink entries embedded inside ZIP archives
+            if ((member.external_attr >> 16) & 0o170000) == 0o120000:
+                raise ValueError(f"Unsafe symlink entry in ZIP archive: {member.filename}")
+            if len(extracted) >= max_files:
+                raise ValueError(f"ZIP archive exceeds maximum allowed entry count ({max_files}).")
+
+            target = (dest_root / member.filename).resolve()
+            if not target.is_relative_to(dest_root):
+                raise ValueError(f"Unsafe path traversal entry in ZIP archive: {member.filename}")
+
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member, "r") as src_f, open(target, "wb") as out_f:
+                while True:
+                    chunk = src_f.read(chunk_size)
+                    if not chunk:
+                        break
+                    total_written += len(chunk)
+                    if total_written > max_total_bytes:
+                        raise ValueError("ZIP archive exceeds maximum allowed uncompressed size.")
+                    out_f.write(chunk)
+            extracted.append(target)
+    return extracted
+
+
 def load_and_reproject_vector(
     vector_path: str | Path,
     target_crs: str,
@@ -235,9 +279,8 @@ def load_and_reproject_vector(
     load_target = path
     if path.suffix.lower() == ".zip":
         extract_dir = path.parent / f"{path.stem}_extracted"
-        extract_dir.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(path, "r") as zf:
-            zf.extractall(extract_dir)
+        shutil.rmtree(extract_dir, ignore_errors=True)
+        safe_extract_zip(path, extract_dir)
         shp_files = list(extract_dir.rglob("*.shp"))
         if shp_files:
             load_target = shp_files[0]
@@ -442,29 +485,50 @@ def stitch_tile_masks(
     global_items: List[Dict[str, Any]] = []
     for item in tile_masks:
         tile: TileSpec = item["tile"]
-        local_mask = item["mask"].astype(bool)
-        ys, xs = np.where(local_mask)
-        if len(ys) == 0:
-            continue
-        gy = ys + tile.y_off
-        gx = xs + tile.x_off
-        y0, y1 = int(gy.min()), int(gy.max()) + 1
-        x0, x1 = int(gx.min()), int(gx.max()) + 1
-        crop = np.zeros((y1 - y0, x1 - x0), dtype=bool)
-        crop[gy - y0, gx - x0] = True
+        if "crop_mask" in item and "bbox_xyxy" in item:
+            lx0, ly0, lx1, ly1 = item["bbox_xyxy"]
+            crop = item["crop_mask"].astype(bool, copy=False)
+            area = int(item.get("area") or crop.sum())
+            if area == 0:
+                continue
+            x0 = int(lx0 + tile.x_off)
+            y0 = int(ly0 + tile.y_off)
+            x1 = int(lx1 + tile.x_off)
+            y1 = int(ly1 + tile.y_off)
+            touches_border = bool(
+                (ly0 == 0 and tile.y_off > 0)
+                or (lx0 == 0 and tile.x_off > 0)
+                or (ly1 >= tile.height and tile.y_off + tile.height < H)
+                or (lx1 >= tile.width and tile.x_off + tile.width < W)
+            )
+        else:
+            local_mask = item["mask"].astype(bool, copy=False)
+            row_has = np.any(local_mask, axis=1)
+            if not row_has.any():
+                continue
+            col_has = np.any(local_mask, axis=0)
+            r_idx = np.flatnonzero(row_has)
+            c_idx = np.flatnonzero(col_has)
+            ly0, ly1 = int(r_idx[0]), int(r_idx[-1]) + 1
+            lx0, lx1 = int(c_idx[0]), int(c_idx[-1]) + 1
+            crop = local_mask[ly0:ly1, lx0:lx1].copy()
+            area = int(crop.sum())
+            x0, y0 = lx0 + tile.x_off, ly0 + tile.y_off
+            x1, y1 = lx1 + tile.x_off, ly1 + tile.y_off
+            touches_border = bool(
+                (ly0 == 0 and tile.y_off > 0)
+                or (lx0 == 0 and tile.x_off > 0)
+                or (ly1 - 1 == tile.height - 1 and tile.y_off + tile.height < H)
+                or (lx1 - 1 == tile.width - 1 and tile.x_off + tile.width < W)
+            )
         global_items.append(
             {
                 "bbox_xyxy": (x0, y0, x1, y1),
                 "crop_mask": crop,
-                "area": int(len(ys)),
+                "area": area,
                 "score": float(item.get("score", 0.5)),
                 "source": item.get("source", "unknown"),
-                "touches_tile_border": bool(
-                    (ys.min() == 0 and tile.y_off > 0)
-                    or (xs.min() == 0 and tile.x_off > 0)
-                    or (ys.max() == tile.height - 1 and tile.y_off + tile.height < H)
-                    or (xs.max() == tile.width - 1 and tile.x_off + tile.width < W)
-                ),
+                "touches_tile_border": touches_border,
             }
         )
 

@@ -9,6 +9,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
+from scipy import ndimage as ndi
+from skimage.measure import regionprops
 from skimage.segmentation import felzenszwalb, slic, watershed
 
 from .config import PipelineConfig, detect_hardware
@@ -136,7 +138,7 @@ class Segmenter:
         gray = cv2.cvtColor(smoothed, cv2.COLOR_RGB2GRAY)
         gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
         gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
-        grad = np.sqrt(gx**2 + gy**2)
+        grad = cv2.magnitude(gx, gy)
 
         # 2. Primary graph-based segmentation (captures homogeneous rooftops, roads, plots)
         fz_labels = felzenszwalb(smoothed, scale=280, sigma=1.0, min_size=max(self.config.min_mask_area_px, 350))
@@ -152,29 +154,35 @@ class Segmenter:
         ws_labels = watershed(grad, markers=slic_labels)
 
         results: List[Dict[str, Any]] = []
+        min_area = self.config.min_mask_area_px
         max_area = int(0.55 * h * w)
 
         for label_map, src_name, base_score in [
             (fz_labels, "classical_felzenszwalb", 0.64),
             (ws_labels, "classical_watershed", 0.56),
         ]:
-            unique_ids = np.unique(label_map)
-            for uid in unique_ids:
-                if uid < 0:
+            # Compute all 8-connected region boundary pixels once per label map in O(H*W).
+            labels_i32 = label_map.astype(np.int32, copy=False)
+            border_all = (
+                (ndi.grey_dilation(labels_i32, size=(3, 3), mode="nearest") != labels_i32)
+                | (ndi.grey_erosion(labels_i32, size=(3, 3), mode="nearest") != labels_i32)
+            )
+            # Shift valid non-negative labels by +1 because regionprops ignores label 0.
+            shifted = np.where(labels_i32 >= 0, labels_i32 + 1, 0)
+            for prop in regionprops(shifted):
+                area = int(prop.area)
+                if area < min_area or area > max_area:
                     continue
-                mask = label_map == uid
-                area = int(mask.sum())
-                if area < self.config.min_mask_area_px or area > max_area:
-                    continue
-                # Score higher when boundary aligns with image edges
-                kernel = np.ones((3, 3), np.uint8)
-                eroded = cv2.erode(mask.astype(np.uint8), kernel, iterations=1).astype(bool)
-                border = mask & ~eroded
-                edge_support = float(np.mean(grad[border])) / 80.0 if border.any() else 0.0
+                y0, x0, y1, x1 = prop.bbox
+                crop_mask = prop.image
+                border_crop = border_all[y0:y1, x0:x1] & crop_mask
+                edge_support = float(grad[y0:y1, x0:x1][border_crop].mean()) / 80.0 if border_crop.any() else 0.0
                 score = float(np.clip(base_score + 0.25 * min(edge_support, 1.0), 0.35, 0.88))
                 results.append(
                     {
-                        "mask": mask,
+                        "bbox_xyxy": (int(x0), int(y0), int(x1), int(y1)),
+                        "crop_mask": crop_mask,
+                        "area": area,
                         "score": score,
                         "source": src_name,
                     }

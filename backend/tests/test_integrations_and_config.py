@@ -1201,3 +1201,52 @@ def test_geoapify_geocoding_reverse_places_and_ip_locate(monkeypatch):
             assert r_ip.status_code == 200
             assert r_ip.json()["label"] == "Mysuru, Karnataka"
             assert fake_ga_key not in r_ip.text
+
+
+def test_zip_slip_zipbomb_and_trusted_model_guards(tmp_path):
+    import zipfile
+    import numpy as np
+    from core_pipeline.classification import FEATURE_NAMES, SegmentClassifier, train_random_forest_classifier
+    from core_pipeline.preprocessing import load_and_reproject_vector, safe_extract_zip
+
+    # 1. ZipSlip traversal entry rejected
+    evil_zip = tmp_path / "evil_traversal.zip"
+    with zipfile.ZipFile(evil_zip, "w") as zf:
+        zf.writestr("../../outside_evil.shp", b"bad")
+    with pytest.raises(ValueError, match="traversal"):
+        safe_extract_zip(evil_zip, tmp_path / "out_trav")
+    with pytest.raises(ValueError, match="traversal"):
+        load_and_reproject_vector(evil_zip, "EPSG:32643")
+
+    # 2. POSIX symlink ZIP entry rejected
+    sym_zip = tmp_path / "evil_symlink.zip"
+    with zipfile.ZipFile(sym_zip, "w") as zf:
+        info = zipfile.ZipInfo("link.shp")
+        info.create_system = 3
+        info.external_attr = 0o120777 << 16
+        zf.writestr(info, b"/etc/passwd")
+    with pytest.raises(ValueError, match="symlink"):
+        safe_extract_zip(sym_zip, tmp_path / "out_sym")
+
+    # 3. Uncompressed ZipBomb size cap enforced
+    bomb_zip = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("big.txt", b"A" * 4096)
+    with pytest.raises(ValueError, match="uncompressed size"):
+        safe_extract_zip(bomb_zip, tmp_path / "out_bomb", max_total_bytes=512)
+
+    # 4. SegmentClassifier validates trusted .joblib extension & payload
+    non_joblib = tmp_path / "model.pkl"
+    non_joblib.write_bytes(b"not-a-joblib")
+    with pytest.raises(ValueError, match="Untrusted or invalid"):
+        SegmentClassifier(model_path=str(non_joblib))
+
+    # Valid trained checkpoint inside tmp_path loads cleanly
+    rng = np.random.default_rng(7)
+    X = rng.normal(0.5, 0.1, size=(24, len(FEATURE_NAMES))).astype(np.float32)
+    y = np.array(["building"] * 12 + ["road"] * 12)
+    model_file = tmp_path / "valid_rf.joblib"
+    train_random_forest_classifier(X, y, model_file, version_name="guard_test_rf", n_estimators=20)
+    loaded = SegmentClassifier(model_path=str(model_file))
+    assert loaded.model_source == "user_trained_artifact"
+    assert loaded.model_version == "guard_test_rf"

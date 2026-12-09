@@ -229,10 +229,14 @@ def _clean_topology_and_assign_blocks(
             slivers_removed += 1
             continue
 
+        g_bounds = geom.bounds
         # If this parcel is an interior rooftop/structure mostly inside an existing courtyard parcel,
         # absorb it into the enclosing parcel instead of punching a hole or duplicating it.
         absorbed = False
         for ex in cleaned:
+            eb = ex["_bounds"]
+            if g_bounds[2] < eb[0] or g_bounds[0] > eb[2] or g_bounds[3] < eb[1] or g_bounds[1] > eb[3]:
+                continue
             ex_g = ex["geometry"]
             if geom.intersects(ex_g):
                 inter_a = float(geom.intersection(ex_g).area)
@@ -242,6 +246,7 @@ def _clean_topology_and_assign_blocks(
                         merged = max(merged.geoms, key=lambda g: g.area)
                     if isinstance(merged, Polygon):
                         ex["geometry"] = merged
+                        ex["_bounds"] = merged.bounds
                         absorbed = True
                         overlaps_resolved += 1
                         break
@@ -249,14 +254,24 @@ def _clean_topology_and_assign_blocks(
             continue
 
         # Snap to existing cleaned boundaries and resolve minor perimeter overlaps
+        snap_tol = config.snap_tolerance_m
         for ex in cleaned:
+            eb = ex["_bounds"]
+            if (
+                g_bounds[2] + snap_tol < eb[0]
+                or g_bounds[0] - snap_tol > eb[2]
+                or g_bounds[3] + snap_tol < eb[1]
+                or g_bounds[1] - snap_tol > eb[3]
+            ):
+                continue
             ex_g = ex["geometry"]
-            if geom.distance(ex_g) <= config.snap_tolerance_m:
-                snapped = make_valid(snap(geom, ex_g, config.snap_tolerance_m))
+            if geom.distance(ex_g) <= snap_tol:
+                snapped = make_valid(snap(geom, ex_g, snap_tol))
                 if isinstance(snapped, MultiPolygon):
                     snapped = max(snapped.geoms, key=lambda g: g.area)
                 if isinstance(snapped, Polygon) and snapped.is_valid and not snapped.is_empty:
                     geom = snapped
+                    g_bounds = geom.bounds
             if geom.intersects(ex_g):
                 inter = geom.intersection(ex_g)
                 if inter.area > 0.05:
@@ -266,6 +281,7 @@ def _clean_topology_and_assign_blocks(
                         geom = max(geom.geoms, key=lambda g: g.area)
                     if not isinstance(geom, Polygon) or geom.is_empty:
                         break
+                    g_bounds = geom.bounds
 
         if not isinstance(geom, Polygon) or geom.is_empty or geom.area < config.min_parcel_area_sqm:
             slivers_removed += 1
@@ -273,6 +289,7 @@ def _clean_topology_and_assign_blocks(
 
         new_item = dict(item)
         new_item["geometry"] = geom
+        new_item["_bounds"] = g_bounds
         cleaned.append(new_item)
 
     if not cleaned:
@@ -281,14 +298,21 @@ def _clean_topology_and_assign_blocks(
     # Spatial block clustering (connected components within block_distance_threshold_m)
     n = len(cleaned)
     adj = np.zeros((n, n), dtype=int)
+    blk_thresh = config.block_distance_threshold_m
     for i in range(n):
+        bi = cleaned[i]["_bounds"]
+        gi = cleaned[i]["geometry"]
         for j in range(i + 1, n):
-            if cleaned[i]["geometry"].distance(cleaned[j]["geometry"]) <= config.block_distance_threshold_m:
+            bj = cleaned[j]["_bounds"]
+            if max(bi[0] - bj[2], bj[0] - bi[2], bi[1] - bj[3], bj[1] - bi[3]) > blk_thresh:
+                continue
+            if gi.distance(cleaned[j]["geometry"]) <= blk_thresh:
                 adj[i, j] = adj[j, i] = 1
     _, block_labels = connected_components(adj, directed=False)
 
     # Deterministic spatial ordering (top-to-bottom, left-to-right) for persistent IDs
     for idx, item in enumerate(cleaned):
+        item.pop("_bounds", None)
         item["_raw_block"] = int(block_labels[idx])
         c = item["geometry"].centroid
         item["_sort_key"] = (-round(c.y, 1), round(c.x, 1))

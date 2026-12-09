@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { AlertCircle, ArrowRight, CheckCircle2, Compass, Crosshair, Loader2, Trash2, UploadCloud } from "lucide-react";
+import { AuthorizedImage } from "../components/AuthorizedImage";
 import { EmptyState, PageHeader } from "../components/CommandPrimitives";
 import { SwipeComparison } from "../components/SwipeComparison";
 import { api } from "../services/api";
@@ -544,7 +545,7 @@ export const Upload: React.FC<Props> = ({ activeProject, onNavigate, onRefreshPr
 
                   <div className="flex justify-center rounded-lg border border-[#E9E2D3]/20 bg-[#15241E] p-2 overflow-hidden">
                     <div className="relative inline-block">
-                      <img
+                      <AuthorizedImage
                         src={api.previewImageUrl(selectedDs.id, "original")}
                         alt="Click image landmarks to place GCP pins"
                         onClick={handleImageClickForGcp}

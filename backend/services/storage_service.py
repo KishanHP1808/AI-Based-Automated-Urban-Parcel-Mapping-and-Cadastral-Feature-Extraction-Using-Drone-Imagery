@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import re
 import uuid
 from pathlib import Path
@@ -25,6 +26,8 @@ from core_pipeline.preprocessing import (
 from core_pipeline.config import PipelineConfig
 
 from ..settings import settings
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_RASTER_EXTS = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
 ALLOWED_VECTOR_EXTS = {".geojson", ".json", ".gpkg", ".shp", ".zip", ".kml", ".csv"}
@@ -144,8 +147,8 @@ def inspect_uploaded_dataset(
                 tags = src.tags()
                 if tags.get("DATASET_TAG") == "SYNTHETIC_TEST_ONLY":
                     dataset_tag = "SYNTHETIC_TEST_ONLY"
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Dataset tag inspection skipped for %s: %s", file_path.name, exc)
 
         return {
             "file_format": ext.lstrip("."),
@@ -182,8 +185,8 @@ def inspect_uploaded_dataset(
     try:
         b = gdf.to_crs("EPSG:4326").total_bounds  # minx, miny, maxx, maxy
         wgs84_bounds = [[float(b[1]), float(b[0])], [float(b[3]), float(b[2])]]
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Could not transform vector bounds to WGS84 for %s: %s", file_path.name, exc)
 
     return {
         "file_format": ext.lstrip("."),

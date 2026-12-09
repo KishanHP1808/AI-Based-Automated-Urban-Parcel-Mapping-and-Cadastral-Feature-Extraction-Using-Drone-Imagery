@@ -100,14 +100,29 @@ def _sample_edge_gradient_support(
     line: LineString,
     edge_map: np.ndarray,
     full_transform: Affine,
+    *,
+    _edge_dilated: Optional[np.ndarray] = None,
+    _inv_t: Optional[Affine] = None,
 ) -> float:
     """Sample Scharr edge magnitude along a boundary LineString (0-1 normalized)."""
     if line.is_empty or line.length <= 0:
         return 0.0
-    inv_t = ~full_transform
+    inv_t = _inv_t if _inv_t is not None else ~full_transform
     h, w = edge_map.shape[:2]
-    n_samples = max(int(line.length / 0.5), 5)
-    n_samples = min(n_samples, 120)
+    n_samples = min(max(int(line.length / 0.5), 5), 120)
+
+    if len(line.coords) == 2 and _edge_dilated is not None:
+        (x0, y0), (x1, y1) = line.coords[0][:2], line.coords[1][:2]
+        c0, r0 = inv_t @ (x0, y0)
+        c1, r1 = inv_t @ (x1, y1)
+        ts = np.linspace(0.0, 1.0, n_samples, dtype=np.float64)
+        cols = np.rint(c0 + ts * (c1 - c0)).astype(np.int32)
+        rows = np.rint(r0 + ts * (r1 - r0)).astype(np.int32)
+        valid = (rows >= 1) & (rows < h - 1) & (cols >= 1) & (cols < w - 1)
+        if not valid.any():
+            return 0.35
+        return float(np.clip(float(_edge_dilated[rows[valid], cols[valid]].mean()) * 1.4, 0.0, 1.0))
+
     vals: List[float] = []
     for d in np.linspace(0.0, line.length, n_samples):
         pt = line.interpolate(float(d))
@@ -115,8 +130,12 @@ def _sample_edge_gradient_support(
         r_i = int(round(row))
         c_i = int(round(col))
         if 1 <= r_i < h - 1 and 1 <= c_i < w - 1:
-            local_max = float(edge_map[r_i - 1 : r_i + 2, c_i - 1 : c_i + 2].max())
-            vals.append(local_max / 255.0)
+            local_max = (
+                float(_edge_dilated[r_i, c_i])
+                if _edge_dilated is not None
+                else float(edge_map[r_i - 1 : r_i + 2, c_i - 1 : c_i + 2].max()) / 255.0
+            )
+            vals.append(local_max)
     if not vals:
         return 0.35
     return float(np.clip(np.mean(vals) * 1.4, 0.0, 1.0))
@@ -157,6 +176,9 @@ def analyze_boundaries_and_occlusions(
         ndsm=ndsm,
     )
     occluder_union = unary_union(occluder_gdf.geometry) if len(occluder_gdf) > 0 else None
+    occluder_sindex = occluder_gdf.sindex if len(occluder_gdf) > 0 else None
+    edge_dilated = cv2.dilate(edge_map, np.ones((3, 3), np.uint8)).astype(np.float32) * (1.0 / 255.0)
+    inv_t = ~full_transform
 
     boundary_records: List[Dict[str, Any]] = []
     bridge_records: List[Dict[str, Any]] = []
@@ -184,18 +206,25 @@ def analyze_boundaries_and_occlusions(
             seg_counter += 1
             occ_frac = 0.0
             occ_reason = None
-            if occluder_union is not None and seg.intersects(occluder_union):
-                inter_len = seg.intersection(occluder_union).length
-                occ_frac = float(np.clip(inter_len / max(seg.length, 1e-6), 0.0, 1.0))
-                if occ_frac > 0.18:
-                    # Identify dominant reason
-                    hits = occluder_gdf[occluder_gdf.intersects(seg)]
+            if occluder_sindex is not None:
+                cand_idx = list(occluder_sindex.intersection(seg.bounds))
+                if cand_idx:
+                    cand_gdf = occluder_gdf.iloc[cand_idx]
+                    hits = cand_gdf[cand_gdf.intersects(seg)]
                     if len(hits) > 0:
-                        occ_reason = str(hits.iloc[0]["occlusion_reason"])
-                    else:
-                        occ_reason = "tree_or_shadow"
+                        local_union = unary_union(hits.geometry) if len(hits) > 1 else hits.iloc[0].geometry
+                        inter_len = seg.intersection(local_union).length
+                        occ_frac = float(np.clip(inter_len / max(seg.length, 1e-6), 0.0, 1.0))
+                        if occ_frac > 0.18:
+                            occ_reason = str(hits.iloc[0]["occlusion_reason"])
 
-            edge_support = _sample_edge_gradient_support(seg, edge_map, full_transform)
+            edge_support = _sample_edge_gradient_support(
+                seg,
+                edge_map,
+                full_transform,
+                _edge_dilated=edge_dilated,
+                _inv_t=inv_t,
+            )
             regularity = 0.85 if seg.length >= 2.0 else 0.55
 
             is_occluded = occ_frac > 0.25

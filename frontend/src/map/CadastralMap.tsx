@@ -61,7 +61,7 @@ interface BasemapOption {
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api";
 const OPENFREEMAP_LIBERTY_URL = "https://tiles.openfreemap.org/styles/liberty";
 const MAPTILER_ATTRIBUTION =
-  '&copy; <a href="https://www.maptiler.com/copyright/" target="_blank" rel="noreferrer">MapTiler</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>';
+  '&copy; <a href="https://www.maptiler.com/copyright/" target="_blank" rel="noopener noreferrer">MapTiler</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>';
 
 function createLocalGridLayer(): L.GridLayer {
   const LocalGrid = L.GridLayer.extend({

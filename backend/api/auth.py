@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -39,6 +40,7 @@ from ..services.firebase_service import (
 from ..settings import is_placeholder_value, settings
 
 router = APIRouter(tags=["auth-system"])
+logger = logging.getLogger(__name__)
 
 
 class DeviceContextMixin(BaseModel):
@@ -225,8 +227,8 @@ def _authenticate_credentials(
                 remember_device=remember_device,
                 firebase_uid=fb["firebase_uid"],
             )
-        except HTTPException:
-            pass
+        except HTTPException as exc:
+            logger.debug("Firebase login fallback to local credential verification: %s", exc.detail)
 
     if local_user:
         record_device_and_history(

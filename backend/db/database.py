@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Generator
 
@@ -10,6 +11,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from ..settings import settings
+
+logger = logging.getLogger(__name__)
 
 
 def is_postgres_url(url: str) -> bool:
@@ -35,8 +38,8 @@ def _create_engine():
             db_path = make_url(url).database
             if db_path and db_path != ":memory:":
                 Path(db_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
+        except (OSError, ValueError) as exc:
+            logger.debug("Skipping SQLite directory creation for %s: %s", url, exc)
         eng = create_engine(
             url,
             connect_args={"check_same_thread": False, "timeout": 15},

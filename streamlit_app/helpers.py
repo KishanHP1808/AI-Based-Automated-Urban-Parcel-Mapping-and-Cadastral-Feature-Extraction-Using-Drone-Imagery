@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import io
+import logging
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -17,6 +18,8 @@ from backend.db.models import Dataset, ProcessingRun, Project
 from backend.services.auth_service import ensure_seed_user
 from backend.settings import redact_secrets, settings
 from core_pipeline.config import BoundaryState
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_FALLBACK_LAT = 12.3051
 DEFAULT_FALLBACK_LON = 76.6553
@@ -218,8 +221,8 @@ def init_location_state() -> Tuple[float, float, str]:
                 lat = float(res["lat"])
                 lon = float(res["lon"])
                 label = str(res.get("label") or f"Detected Location ({lat:.4f}, {lon:.4f})")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Geoapify IP geolocation unavailable, using fallback coords: %s", exc)
         st.session_state["explore_lat"] = lat
         st.session_state["explore_lon"] = lon
         st.session_state["explore_label"] = label

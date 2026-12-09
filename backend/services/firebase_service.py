@@ -309,8 +309,8 @@ def firebase_sign_up(email: str, password: str, full_name: str) -> Dict[str, Any
                 "update",
                 {"idToken": data["idToken"], "displayName": full_name, "returnSecureToken": False},
             )
-        except HTTPException:
-            pass
+        except HTTPException as exc:
+            logger.debug("Optional Firebase profile displayName sync skipped for uid=%s: %s", uid, exc.detail)
     return {
         "firebase_uid": uid,
         "email": data.get("email", email),

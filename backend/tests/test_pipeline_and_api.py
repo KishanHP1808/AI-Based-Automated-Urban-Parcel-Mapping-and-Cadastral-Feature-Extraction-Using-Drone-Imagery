@@ -307,3 +307,40 @@ def test_fastapi_end_to_end_workflow():
         # 9. Download PDF & ZIP
         assert client.get(f"/api/runs/{run_id}/reports/pdf", headers=headers).status_code == 200
         assert client.get(f"/api/runs/{run_id}/exports/zip", headers=headers).status_code == 200
+
+        # 10. Cascade project delete succeeds with zero SQLAlchemy SAWarning
+        import warnings
+        from sqlalchemy.exc import SAWarning
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", SAWarning)
+            r_del = client.delete(f"/api/projects/{pid}", headers=headers)
+            assert r_del.status_code == 200
+        r_after_del = client.get("/api/projects", headers=headers)
+        assert not any(p["id"] == pid for p in r_after_del.json())
+
+
+def test_fast_segmentation_crop_mask_stitch_compatibility():
+    import numpy as np
+    from affine import Affine
+    from core_pipeline.config import PipelineConfig
+    from core_pipeline.preprocessing import TileSpec, stitch_tile_masks
+    from core_pipeline.segmentation import Segmenter
+
+    img = np.zeros((256, 256, 3), dtype=np.uint8)
+    img[24:120, 24:120] = (210, 90, 75)
+    img[140:228, 120:228] = (75, 160, 85)
+
+    seg = Segmenter(PipelineConfig(sam_model_type="classical_fallback", tile_size=256, min_mask_area_px=200))
+    res = seg.segment_image(img, Affine.identity())
+    assert len(res.masks) >= 1
+    assert all("crop_mask" in m and "bbox_xyxy" in m for m in res.masks)
+
+    # Verify stitch_tile_masks still accepts legacy full-tile 'mask' payloads
+    tile = TileSpec("tile_0_0", row_idx=0, col_idx=0, x_off=0, y_off=0, width=64, height=64, transform=Affine.identity())
+    legacy_mask = np.zeros((64, 64), dtype=bool)
+    legacy_mask[10:30, 10:30] = True
+    stitched = stitch_tile_masks([{"tile": tile, "mask": legacy_mask, "score": 0.9, "source": "unit"}], (64, 64))
+    assert len(stitched) == 1
+    assert stitched[0]["area"] == 400
+    assert stitched[0]["bbox_xyxy"] == (10, 10, 30, 30)

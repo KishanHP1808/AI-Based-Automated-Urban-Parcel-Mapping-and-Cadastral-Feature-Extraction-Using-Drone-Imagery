@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-cadastral}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cadastral}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-cadastral_db}
     ports:
       - "5432:5432"
@@ -31,11 +31,11 @@ services:
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
       POSTGRES_USER: ${POSTGRES_USER:-cadastral}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cadastral}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-cadastral_db}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cadastral}:${POSTGRES_PASSWORD:-cadastral}@db:5432/${POSTGRES_DB:-cadastral_db}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cadastral}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-cadastral_db}
       USE_SQLITE_DEV_FALLBACK: "false"
-      SECRET_KEY: ${SECRET_KEY:-change-me-to-a-long-random-secret-key-at-least-32-chars}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
       DATA_DIR: /app/data
       UPLOAD_DIR: /app/data/uploads
       OUTPUT_DIR: /app/data/outputs

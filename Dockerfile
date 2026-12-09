@@ -43,7 +43,7 @@ WORKDIR /app
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir --index-url ${TORCH_INDEX_URL} torch>=2.13.0 torchvision>=0.28.0 && \
+    pip install --no-cache-dir --index-url ${TORCH_INDEX_URL} "torch>=2.13.0" "torchvision>=0.28.0" && \
     pip install --no-cache-dir -r requirements.txt
 
 COPY core_pipeline ./core_pipeline
@@ -53,7 +53,12 @@ COPY qgis_styles ./qgis_styles
 COPY alembic.ini .
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
-RUN mkdir -p /app/data/uploads /app/data/outputs /app/data/models
+RUN groupadd -r appuser && \
+    useradd -r -g appuser -m appuser && \
+    mkdir -p /app/data/uploads /app/data/outputs /app/data/models && \
+    chown -R appuser:appuser /app
+
+USER appuser
 
 EXPOSE 8000
 

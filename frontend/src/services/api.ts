@@ -138,6 +138,9 @@ async function apiFetch<T>(
           await new Promise((r) => setTimeout(r, delayMs));
           continue;
         }
+        if (res.status === 401 && !path.startsWith("/auth/") && typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("cadastral:auth-expired"));
+        }
         const message =
           res.status === 503 && !detail.toLowerCase().includes("retry")
             ? `${detail} (HTTP 503 — please retry in a moment)`
@@ -439,10 +442,8 @@ export const api = {
     }
   },
 
-  previewImageUrl: (datasetId: number, kind = "original") => {
-    const token = getToken();
-    return `${API_BASE}/datasets/${datasetId}/preview-image?kind=${encodeURIComponent(kind)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
-  },
+  previewImageUrl: (datasetId: number, kind = "original") =>
+    `${API_BASE}/datasets/${datasetId}/preview-image?kind=${encodeURIComponent(kind)}`,
 
   listRuns: (projectId: number) =>
     apiFetch<any[]>(`/projects/${projectId}/runs`, { headers: projectContextHeaders(projectId) }),

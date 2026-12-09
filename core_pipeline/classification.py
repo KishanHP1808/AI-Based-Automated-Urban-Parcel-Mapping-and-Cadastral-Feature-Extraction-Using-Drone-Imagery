@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
+from functools import lru_cache
+import math
+import os
 from pathlib import Path
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
@@ -76,15 +79,29 @@ def extract_segment_features(
     pixel_area_sqm: float = 0.01,
     pixel_size_m: float = 0.1,
     ndsm: Optional[np.ndarray] = None,
+    *,
+    _precomputed: Optional[Dict[str, np.ndarray]] = None,
 ) -> np.ndarray:
     """Extract spectral, GLCM/LBP texture, geometric, and optional DSM/nDSM features."""
     x0, y0, x1, y1 = bbox_xyxy
     sub_rgb = rgb[y0:y1, x0:x1]
-    mask = crop_mask.astype(bool)
+    mask = crop_mask.astype(bool, copy=False)
     if not mask.any():
         return np.zeros(len(FEATURE_NAMES), dtype=np.float32)
 
-    pixels = sub_rgb[mask].astype(np.float32) / 255.0
+    if _precomputed is not None:
+        pixels = _precomputed["rgb_f"][y0:y1, x0:x1][mask]
+        sub_hsv = _precomputed["hsv"][y0:y1, x0:x1]
+        gray = _precomputed["gray"][y0:y1, x0:x1]
+        lbp = _precomputed["lbp"][y0:y1, x0:x1]
+        edges = _precomputed["edges"][y0:y1, x0:x1]
+    else:
+        pixels = sub_rgb[mask].astype(np.float32) / 255.0
+        sub_hsv = cv2.cvtColor(sub_rgb, cv2.COLOR_RGB2HSV)
+        gray = cv2.cvtColor(sub_rgb, cv2.COLOR_RGB2GRAY)
+        lbp = local_binary_pattern(gray, P=8, R=1, method="uniform")
+        edges = cv2.Canny(gray, 50, 150) > 0
+
     r = pixels[:, 0]
     g = pixels[:, 1]
     b = pixels[:, 2]
@@ -97,13 +114,11 @@ def extract_segment_features(
     exg_mean = float(np.mean(exg))
     vari_mean = float(np.clip(np.mean(vari), -2.0, 2.0))
 
-    sub_hsv = cv2.cvtColor(sub_rgb, cv2.COLOR_RGB2HSV)
     hsv_px = sub_hsv[mask]
     hsv_s_mean = float(hsv_px[:, 1].mean()) / 255.0
     hsv_v_mean = float(hsv_px[:, 2].mean()) / 255.0
 
-    # Texture (GLCM + LBP + Sobel edge density)
-    gray = cv2.cvtColor(sub_rgb, cv2.COLOR_RGB2GRAY)
+    # Texture (GLCM + LBP + edge density)
     gray_q = (gray // 32).astype(np.uint8)  # 8 gray levels for fast stable GLCM
     try:
         glcm = graycomatrix(gray_q, distances=[1], angles=[0], levels=8, symmetric=True, normed=True)
@@ -114,12 +129,10 @@ def extract_segment_features(
     except Exception:
         glcm_contrast, glcm_homog, glcm_energy, glcm_corr = 0.0, 1.0, 0.5, 0.0
 
-    lbp = local_binary_pattern(gray, P=8, R=1, method="uniform")
     lbp_vals = lbp[mask]
     lbp_mean = float(np.mean(lbp_vals))
     lbp_std = float(np.std(lbp_vals))
 
-    edges = cv2.Canny(gray, 50, 150) > 0
     edge_density = float(np.mean(edges[mask]))
 
     # Geometric descriptors
@@ -190,6 +203,7 @@ def extract_segment_features(
     )
 
 
+@lru_cache(maxsize=4)
 def _build_bootstrap_rf(seed: int = 42, n_estimators: int = 150) -> RandomForestClassifier:
     """Create a deterministic baseline Random Forest initialized with physical spectral/geometric prototypes.
 
@@ -255,15 +269,39 @@ def _build_bootstrap_rf(seed: int = 42, n_estimators: int = 150) -> RandomForest
     return clf
 
 
+def _resolve_trusted_model_path(model_path: str | Path) -> Path:
+    """Resolve and validate that a Random Forest .joblib model stays inside trusted directories."""
+    resolved = Path(model_path).resolve()
+    if resolved.suffix.lower() != ".joblib" or not resolved.is_file():
+        raise ValueError(f"Untrusted or invalid Random Forest artifact: '{model_path}'")
+
+    allowed_roots: List[Path] = [
+        Path(__file__).resolve().parent.parent.resolve(),
+        Path.cwd().resolve(),
+        Path(tempfile.gettempdir()).resolve(),
+    ]
+    for env_key in ("MODEL_DIR", "DATA_DIR", "UPLOAD_DIR", "OUTPUT_DIR"):
+        raw = os.getenv(env_key, "").strip()
+        if raw:
+            allowed_roots.append(Path(raw).resolve())
+
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        raise ValueError(f"Refusing to load model artifact outside trusted workspaces: '{resolved}'")
+    return resolved
+
+
 class SegmentClassifier:
     """Random Forest land-cover & cadastral segment classifier with explainability."""
 
     def __init__(self, model_path: Optional[str] = None, seed: int = 42, n_estimators: int = 150):
         self.seed = seed
         if model_path and Path(model_path).is_file():
-            payload = joblib.load(model_path)
+            safe_path = _resolve_trusted_model_path(model_path)
+            payload = joblib.load(safe_path)
+            if not isinstance(payload, dict) or "model" not in payload:
+                raise ValueError(f"Invalid Random Forest checkpoint payload in '{safe_path.name}'.")
             self.model: RandomForestClassifier = payload["model"]
-            self.model_version: str = payload.get("version", Path(model_path).stem)
+            self.model_version: str = str(payload.get("version", safe_path.stem))
             self.model_source: str = "user_trained_artifact"
         else:
             self.model = _build_bootstrap_rf(seed=seed, n_estimators=n_estimators)
@@ -290,6 +328,15 @@ class SegmentClassifier:
                 model_source=self.model_source,
             )
 
+        gray_full = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        precomputed = {
+            "rgb_f": rgb.astype(np.float32) * (1.0 / 255.0),
+            "hsv": cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV),
+            "gray": gray_full,
+            "lbp": local_binary_pattern(gray_full, P=8, R=1, method="uniform").astype(np.float32),
+            "edges": cv2.Canny(gray_full, 50, 150) > 0,
+        }
+
         feats = np.vstack(
             [
                 extract_segment_features(
@@ -299,6 +346,7 @@ class SegmentClassifier:
                     pixel_area_sqm=pixel_area_sqm,
                     pixel_size_m=pixel_size_m,
                     ndsm=ndsm,
+                    _precomputed=precomputed,
                 )
                 for m in masks
             ]

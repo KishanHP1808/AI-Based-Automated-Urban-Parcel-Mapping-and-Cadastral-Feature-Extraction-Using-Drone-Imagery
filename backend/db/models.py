@@ -79,9 +79,9 @@ class User(Base):
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
-    projects = relationship("Project", back_populates="owner", cascade="all, delete-orphan")
-    devices = relationship("DeviceSession", back_populates="user", cascade="all, delete-orphan")
-    login_events = relationship("LoginHistory", back_populates="user", cascade="all, delete-orphan")
+    projects = relationship("Project", back_populates="owner", cascade="all, delete-orphan", passive_deletes=True)
+    devices = relationship("DeviceSession", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
+    login_events = relationship("LoginHistory", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
 
 
 class DeviceSession(Base):
@@ -142,9 +142,9 @@ class Project(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
     owner = relationship("User", back_populates="projects")
-    datasets = relationship("Dataset", back_populates="project", cascade="all, delete-orphan")
-    runs = relationship("ProcessingRun", back_populates="project", cascade="all, delete-orphan")
-    experiments = relationship("Experiment", back_populates="project", cascade="all, delete-orphan")
+    datasets = relationship("Dataset", back_populates="project", cascade="all, delete-orphan", passive_deletes=True)
+    runs = relationship("ProcessingRun", back_populates="project", cascade="all, delete-orphan", passive_deletes=True)
+    experiments = relationship("Experiment", back_populates="project", cascade="all, delete-orphan", passive_deletes=True)
 
 
 class Dataset(Base):
@@ -170,7 +170,7 @@ class Dataset(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     project = relationship("Project", back_populates="datasets")
-    gcps = relationship("GCP", back_populates="dataset", cascade="all, delete-orphan")
+    gcps = relationship("GCP", back_populates="dataset", cascade="all, delete-orphan", passive_deletes=True)
 
 
 class GCP(Base):
@@ -234,7 +234,7 @@ class ProcessingRun(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     project = relationship("Project", back_populates="runs")
-    stages = relationship("ProcessingStage", back_populates="run", cascade="all, delete-orphan")
+    stages = relationship("ProcessingStage", back_populates="run", cascade="all, delete-orphan", passive_deletes=True)
 
 
 class ProcessingStage(Base):
@@ -426,7 +426,7 @@ class Experiment(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     project = relationship("Project", back_populates="experiments")
-    results = relationship("ExperimentResult", back_populates="experiment", cascade="all, delete-orphan")
+    results = relationship("ExperimentResult", back_populates="experiment", cascade="all, delete-orphan", passive_deletes=True)
 
 
 class ExperimentResult(Base):

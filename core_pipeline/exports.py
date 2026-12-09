@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import zipfile
 from pathlib import Path
@@ -14,12 +15,14 @@ import pandas as pd
 
 from .config import LEGAL_DISCLAIMER, BoundaryState
 
+logger = logging.getLogger(__name__)
+
 # Enable KML driver in Fiona if available
 try:
     fiona.supported_drivers["KML"] = "rw"
     fiona.supported_drivers["LIBKML"] = "rw"
-except Exception:
-    pass
+except Exception as exc:
+    logger.debug("KML driver registration unavailable in Fiona: %s", exc)
 
 
 QML_PARCELS_STYLE = """<!DOCTYPE qgis PUBLIC 'http://mrcc.com/qgis.dtd' 'SYSTEM'>
@@ -142,8 +145,8 @@ def export_layer_formats(
             kml_path = stage_dir / f"{layer_name}.kml"
             kml_gdf.to_file(kml_path, driver="KML")
             exported_files.append(kml_path.name)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Skipping KML export for layer %s: %s", layer_name, exc)
 
     if gpkg_path.exists():
         exported_files.append(gpkg_path.name)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import platform
 import random
@@ -138,8 +139,8 @@ def seed_everything(seed: int = 42) -> None:
             torch.cuda.manual_seed_all(seed)
             torch.backends.cudnn.deterministic = True
             torch.backends.cudnn.benchmark = False
-    except ImportError:
-        pass
+    except ImportError as exc:
+        logging.getLogger(__name__).debug("PyTorch unavailable during deterministic seeding: %s", exc)
 
 
 def _read_total_ram_gb() -> Optional[float]:
@@ -192,8 +193,8 @@ def detect_local_libraries() -> Dict[str, Any]:
             from osgeo import gdal  # type: ignore
 
             libs["gdal"] = {"installed": True, "version": str(gdal.__version__)}
-        except ImportError:
-            pass
+        except ImportError as exc:
+            logging.getLogger(__name__).debug("Direct osgeo.gdal bindings unavailable: %s", exc)
     return libs
 
 
@@ -226,8 +227,8 @@ def _probe_compute_backend() -> Dict[str, Any]:
         elif mps_available:
             device = "mps"
             gpu_name = "Apple Silicon MPS"
-    except ImportError:
-        pass
+    except ImportError as exc:
+        logging.getLogger(__name__).debug("PyTorch unavailable while probing compute backend: %s", exc)
 
     try:
         import segment_anything  # noqa: F401

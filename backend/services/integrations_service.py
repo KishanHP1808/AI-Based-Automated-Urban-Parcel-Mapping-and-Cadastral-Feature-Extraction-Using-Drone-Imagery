@@ -1123,20 +1123,13 @@ def download_hf_model_weights(
 
 
 def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> List[Path]:
-    extracted: List[Path] = []
-    dest_root = dest_dir.resolve()
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        for member in zf.infolist():
-            if member.is_dir():
-                continue
-            target = (dest_root / member.filename).resolve()
-            if not str(target).startswith(str(dest_root) + "/") and not str(target).startswith(str(dest_root) + "\\"):
-                raise HTTPException(status_code=400, detail="Unsafe path inside downloaded Roboflow archive.")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(member, "r") as src_f, open(target, "wb") as out_f:
-                out_f.write(src_f.read())
-            extracted.append(target)
-    return extracted
+    """Delegate Roboflow archive extraction to the shared hardened ZipSlip/ZipBomb guard."""
+    from core_pipeline.preprocessing import safe_extract_zip
+
+    try:
+        return safe_extract_zip(zip_path, dest_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Unsafe downloaded Roboflow archive: {exc}")
 
 
 def import_roboflow_dataset(
@@ -1269,8 +1262,9 @@ def _extract_upstream_error_detail(status_code: int, raw_text: str) -> str:
                     snippet = parsed["detail"].strip()
                 elif isinstance(parsed.get("message"), str):
                     snippet = parsed["message"].strip()
-        except Exception:
-            pass
+        except (json.JSONDecodeError, TypeError, ValueError):
+            # Fall back to the truncated raw error payload when upstream body is non-JSON.
+            snippet = snippet
     redacted = _redact_secrets(snippet)[:220]
     return f"NVIDIA NIM returned HTTP {status_code}: {redacted}" if redacted else f"NVIDIA NIM returned HTTP {status_code}."
 

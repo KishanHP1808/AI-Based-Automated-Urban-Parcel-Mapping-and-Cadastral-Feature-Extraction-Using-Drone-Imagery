@@ -167,10 +167,21 @@ export function App() {
     };
     window.addEventListener("online", onNetChange);
     window.addEventListener("offline", onNetChange);
+    const onAuthExpired = () => {
+      setToken(null);
+      localStorage.removeItem("cadastral_ai_user_cache");
+      setUser(null);
+      setProjects([]);
+      setActiveProject(null);
+      setActiveProjectContext(null);
+      setActiveRun(null);
+    };
+    window.addEventListener("cadastral:auth-expired", onAuthExpired);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("online", onNetChange);
       window.removeEventListener("offline", onNetChange);
+      window.removeEventListener("cadastral:auth-expired", onAuthExpired);
     };
   }, []);
 
