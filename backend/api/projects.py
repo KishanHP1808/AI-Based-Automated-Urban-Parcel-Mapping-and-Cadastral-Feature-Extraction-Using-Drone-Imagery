@@ -187,7 +187,7 @@ def dashboard_stats(
     durations = [r.duration_sec for r in runs if r.status == "completed" and r.duration_sec is not None]
     avg_time = round(sum(durations) / len(durations), 2) if durations else None
 
-    hw = detect_hardware(settings.SAM_CHECKPOINT_PATH)
+    hw = detect_hardware(settings.SAM_CHECKPOINT_PATH, settings.DRONE_DETECTOR_PATH)
     return {
         "total_projects": len(projects),
         "processed_images": int(processed_images),

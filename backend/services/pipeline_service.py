@@ -27,6 +27,7 @@ from ..db.models import (
     ExportFile,
     LandFeature,
     MismatchError,
+    ModelVersion,
     ParcelAdjusted,
     ParcelBlock,
     ParcelExtracted,
@@ -351,6 +352,31 @@ def execute_pipeline_job_sync(run_id: int) -> None:
         cfg_dict.setdefault("seed", run.seed)
         cfg_dict.setdefault("target_crs", project.target_crs if project else settings.DEFAULT_TARGET_CRS)
         cfg_dict.setdefault("sam_checkpoint_path", settings.SAM_CHECKPOINT_PATH)
+
+        # Resolve active trained models from database ModelVersion registry first, then settings fallback
+        if not cfg_dict.get("rf_model_path"):
+            active_rf = (
+                db.query(ModelVersion)
+                .filter(ModelVersion.model_type == "random_forest", ModelVersion.is_active == True)  # noqa: E712
+                .order_by(ModelVersion.id.desc())
+                .first()
+            )
+            rf_cand = active_rf.artifact_path if active_rf and active_rf.artifact_path else settings.RF_MODEL_PATH
+            if rf_cand and Path(rf_cand).is_file():
+                cfg_dict["rf_model_path"] = rf_cand
+                if run.model_version_id is None and active_rf is not None:
+                    run.model_version_id = active_rf.id
+
+        if not cfg_dict.get("detector_checkpoint_path") and (not ortho_ds or ortho_ds.dataset_tag != "SYNTHETIC_TEST_ONLY"):
+            active_det = (
+                db.query(ModelVersion)
+                .filter(ModelVersion.model_type == "custom_detector", ModelVersion.is_active == True)  # noqa: E712
+                .order_by(ModelVersion.id.desc())
+                .first()
+            )
+            det_cand = active_det.artifact_path if active_det and active_det.artifact_path else settings.DRONE_DETECTOR_PATH
+            if det_cand and Path(det_cand).is_file():
+                cfg_dict["detector_checkpoint_path"] = det_cand
         cfg = PipelineConfig(**cfg_dict)
 
         out_dir = Path(settings.OUTPUT_DIR) / f"run_{run.id}"

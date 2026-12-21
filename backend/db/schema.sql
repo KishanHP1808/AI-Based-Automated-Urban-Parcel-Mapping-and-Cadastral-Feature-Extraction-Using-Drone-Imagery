@@ -349,6 +349,46 @@ CREATE TABLE IF NOT EXISTS export_files (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS training_datasets (
+    id SERIAL PRIMARY KEY,
+    slug VARCHAR(128) UNIQUE NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    description TEXT,
+    dataset_type VARCHAR(64) NOT NULL,
+    total_samples INTEGER NOT NULL DEFAULT 0,
+    train_count INTEGER NOT NULL DEFAULT 0,
+    val_count INTEGER NOT NULL DEFAULT 0,
+    total_annotations INTEGER NOT NULL DEFAULT 0,
+    class_schema_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    summary_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS training_samples (
+    id SERIAL PRIMARY KEY,
+    dataset_id INTEGER NOT NULL REFERENCES training_datasets(id) ON DELETE CASCADE,
+    sample_code VARCHAR(128) NOT NULL,
+    source_group VARCHAR(64) NOT NULL,
+    split VARCHAR(32) NOT NULL,
+    filename VARCHAR(255) NOT NULL,
+    mime_type VARCHAR(64) NOT NULL DEFAULT 'image/jpeg',
+    width_px INTEGER NOT NULL,
+    height_px INTEGER NOT NULL,
+    annotation_format VARCHAR(32) NOT NULL,
+    annotation_filename VARCHAR(255),
+    annotation_raw TEXT,
+    annotations_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    box_count INTEGER NOT NULL DEFAULT 0,
+    label_summary_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    image_bytes BYTEA NOT NULL,
+    mask_bytes BYTEA,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_training_samples_dataset_id ON training_samples (dataset_id);
+CREATE INDEX IF NOT EXISTS idx_training_samples_sample_code ON training_samples (sample_code);
+CREATE INDEX IF NOT EXISTS idx_training_samples_split ON training_samples (split);
+
 CREATE INDEX IF NOT EXISTS idx_device_sessions_user_id ON device_sessions (user_id);
 CREATE INDEX IF NOT EXISTS idx_device_sessions_device_id ON device_sessions (device_id);
 CREATE INDEX IF NOT EXISTS idx_device_sessions_token_hash ON device_sessions (device_token_hash);

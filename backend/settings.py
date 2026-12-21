@@ -90,9 +90,11 @@ class Settings(BaseSettings):
     MAX_UPLOAD_MB: int = 500
     DEFAULT_TARGET_CRS: str = "EPSG:32643"
 
-    # Local AI / SAM settings
+    # Local AI / SAM & trained custom model settings
     SAM_MODEL_TYPE: str = "vit_b"
     SAM_CHECKPOINT_PATH: str = "./data/models/sam_vit_b_01ec64.pth"
+    DRONE_DETECTOR_PATH: str = "./data/models/drone_building_detector.pth"
+    RF_MODEL_PATH: str = "./data/models/rf_drone_custom_v1.joblib"
     USE_FP16: bool = True
     RANDOM_SEED: int = 42
 
@@ -156,6 +158,10 @@ class Settings(BaseSettings):
                 self.MODEL_DIR = "/tmp/cadastral_data/models"
             if self.SAM_CHECKPOINT_PATH == "./data/models/sam_vit_b_01ec64.pth":
                 self.SAM_CHECKPOINT_PATH = "/tmp/cadastral_data/models/sam_vit_b_01ec64.pth"
+            if self.DRONE_DETECTOR_PATH == "./data/models/drone_building_detector.pth":
+                self.DRONE_DETECTOR_PATH = "/tmp/cadastral_data/models/drone_building_detector.pth"
+            if self.RF_MODEL_PATH == "./data/models/rf_drone_custom_v1.joblib":
+                self.RF_MODEL_PATH = "/tmp/cadastral_data/models/rf_drone_custom_v1.joblib"
             # Vercel Services serves the Vite frontend via its own `frontend` service
             self.SERVE_FRONTEND_DIST = False
 

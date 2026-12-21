@@ -18,6 +18,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
 )
@@ -465,3 +466,52 @@ class ExportFile(Base):
     file_path = Column(Text, nullable=False)
     manifest_json = Column(_json_type(), nullable=False, default=dict)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class TrainingDataset(Base):
+    __tablename__ = "training_datasets"
+
+    id = Column(Integer, primary_key=True, index=True)
+    slug = Column(String(128), unique=True, nullable=False, index=True)
+    name = Column(String(255), nullable=False)
+    description = Column(Text)
+    dataset_type = Column(String(64), nullable=False)
+    total_samples = Column(Integer, nullable=False, default=0)
+    train_count = Column(Integer, nullable=False, default=0)
+    val_count = Column(Integer, nullable=False, default=0)
+    total_annotations = Column(Integer, nullable=False, default=0)
+    class_schema_json = Column(_json_type(), nullable=False, default=dict)
+    summary_json = Column(_json_type(), nullable=False, default=dict)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    samples = relationship(
+        "TrainingSample",
+        back_populates="dataset",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class TrainingSample(Base):
+    __tablename__ = "training_samples"
+
+    id = Column(Integer, primary_key=True, index=True)
+    dataset_id = Column(Integer, ForeignKey("training_datasets.id", ondelete="CASCADE"), nullable=False, index=True)
+    sample_code = Column(String(128), nullable=False, index=True)
+    source_group = Column(String(64), nullable=False)
+    split = Column(String(32), nullable=False, index=True)
+    filename = Column(String(255), nullable=False)
+    mime_type = Column(String(64), nullable=False, default="image/jpeg")
+    width_px = Column(Integer, nullable=False)
+    height_px = Column(Integer, nullable=False)
+    annotation_format = Column(String(32), nullable=False)
+    annotation_filename = Column(String(255))
+    annotation_raw = Column(Text)
+    annotations_json = Column(_json_type(), nullable=False, default=list)
+    box_count = Column(Integer, nullable=False, default=0)
+    label_summary_json = Column(_json_type(), nullable=False, default=dict)
+    image_bytes = Column(LargeBinary, nullable=False)
+    mask_bytes = Column(LargeBinary)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    dataset = relationship("TrainingDataset", back_populates="samples")

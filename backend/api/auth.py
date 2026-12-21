@@ -448,7 +448,7 @@ def revoke_device(
 
 @router.get("/api/system/hardware")
 def system_hardware():
-    hw = detect_hardware(settings.SAM_CHECKPOINT_PATH)
+    hw = detect_hardware(settings.SAM_CHECKPOINT_PATH, settings.DRONE_DETECTOR_PATH)
     mt_key = settings.MAPTILER_API_KEY.strip()
     return {
         "hardware": hw.model_dump(),

@@ -49,6 +49,7 @@ class HardwareInfo(BaseModel):
     gpu_vram_gb: Optional[float] = None
     sam_package_installed: bool = False
     sam_checkpoint_exists: bool = False
+    detector_checkpoint_exists: bool = False
     recommended_execution_mode: str = "classical_watershed_fallback"
     local_libraries: Dict[str, Any] = Field(default_factory=dict)
 
@@ -61,6 +62,9 @@ class PipelineConfig(BaseModel):
     target_crs: str = "EPSG:32643"  # Default regional example: UTM 43N (Karnataka)
     sam_model_type: Literal["vit_b", "sam2_tiny", "classical_fallback"] = "vit_b"
     sam_checkpoint_path: Optional[str] = "./data/models/sam_vit_b_01ec64.pth"
+    detector_checkpoint_path: Optional[str] = None
+    detector_score_thresh: float = 0.45
+    detector_nms_iou: float = 0.45
     use_fp16: bool = True
     allow_classical_fallback: bool = True
 
@@ -252,13 +256,17 @@ def _probe_compute_backend() -> Dict[str, Any]:
     }
 
 
-def detect_hardware(sam_checkpoint_path: Optional[str] = None) -> HardwareInfo:
-    """Inspect real CPU/GPU/RAM/SAM availability without fabricating capabilities."""
+def detect_hardware(
+    sam_checkpoint_path: Optional[str] = None,
+    detector_checkpoint_path: Optional[str] = None,
+) -> HardwareInfo:
+    """Inspect real CPU/GPU/RAM/SAM/detector availability without fabricating capabilities."""
     static = _probe_compute_backend()
     sam_pkg = bool(static["sam_package_installed"])
     cuda_available = bool(static["cuda_available"])
     mps_available = bool(static["mps_available"])
     ckpt_exists = bool(sam_checkpoint_path and Path(sam_checkpoint_path).is_file())
+    det_exists = bool(detector_checkpoint_path and Path(detector_checkpoint_path).is_file())
 
     if sam_pkg and ckpt_exists:
         if cuda_available:
@@ -267,12 +275,20 @@ def detect_hardware(sam_checkpoint_path: Optional[str] = None) -> HardwareInfo:
             mode = "sam_vit_b_mps"
         else:
             mode = "sam_vit_b_cpu"
+    elif det_exists:
+        if cuda_available:
+            mode = "custom_detector_cuda"
+        elif mps_available:
+            mode = "custom_detector_mps"
+        else:
+            mode = "custom_detector_cpu"
     else:
         mode = "classical_watershed_fallback"
 
     return HardwareInfo(
         **static,
         sam_checkpoint_exists=ckpt_exists,
+        detector_checkpoint_exists=det_exists,
         recommended_execution_mode=mode,
     )
 

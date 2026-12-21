@@ -13,7 +13,9 @@ export function useAuthorizedImageUrl(sourceUrl: string): string {
       return;
     }
     const token = getToken();
-    const isApiPreview = sourceUrl.includes("/datasets/") && sourceUrl.includes("/preview-image");
+    const isApiPreview =
+      (sourceUrl.includes("/datasets/") && sourceUrl.includes("/preview-image")) ||
+      sourceUrl.includes("/training/samples/");
     if (!token || !isApiPreview) {
       setResolvedUrl(sourceUrl);
       return;

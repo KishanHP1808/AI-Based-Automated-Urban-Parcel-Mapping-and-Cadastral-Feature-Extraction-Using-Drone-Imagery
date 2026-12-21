@@ -328,14 +328,18 @@ class SegmentClassifier:
                 model_source=self.model_source,
             )
 
-        gray_full = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-        precomputed = {
-            "rgb_f": rgb.astype(np.float32) * (1.0 / 255.0),
-            "hsv": cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV),
-            "gray": gray_full,
-            "lbp": local_binary_pattern(gray_full, P=8, R=1, method="uniform").astype(np.float32),
-            "edges": cv2.Canny(gray_full, 50, 150) > 0,
-        }
+        h_img, w_img = rgb.shape[:2]
+        if (h_img * w_img) > 2_500_000 and len(masks) <= 64:
+            precomputed = None
+        else:
+            gray_full = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+            precomputed = {
+                "rgb_f": rgb.astype(np.float32) * (1.0 / 255.0),
+                "hsv": cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV),
+                "gray": gray_full,
+                "lbp": local_binary_pattern(gray_full, P=8, R=1, method="uniform").astype(np.float32),
+                "edges": cv2.Canny(gray_full, 50, 150) > 0,
+            }
 
         feats = np.vstack(
             [

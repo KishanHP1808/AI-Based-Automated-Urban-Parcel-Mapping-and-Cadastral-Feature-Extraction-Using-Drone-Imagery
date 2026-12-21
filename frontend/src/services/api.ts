@@ -496,6 +496,31 @@ export const api = {
   listModels: () => apiFetch<any[]>("/models"),
   trainRandomForest: (payload: any) =>
     apiFetch<any>("/training/random-forest", { method: "POST", body: JSON.stringify(payload) }),
+  listTrainingDatasets: () => apiFetch<any>("/training/datasets"),
+  listTrainingSamples: (datasetId: number, params: { split?: string; q?: string; offset?: number; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.split) qs.set("split", params.split);
+    if (params.q) qs.set("q", params.q);
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<any>(`/training/datasets/${datasetId}/samples${suffix}`);
+  },
+  trainingSampleImageUrl: (sampleId: number, overlay = false, maxDim = 900) =>
+    `${API_BASE}/training/samples/${sampleId}/image?overlay=${overlay}&max_dim=${maxDim}`,
+  trainingSampleMaskUrl: (sampleId: number, maxDim = 900) =>
+    `${API_BASE}/training/samples/${sampleId}/mask?max_dim=${maxDim}`,
+  getTrainingSampleAnnotation: (sampleId: number) =>
+    apiFetch<any>(`/training/samples/${sampleId}/annotation`),
+  importTrainingSampleToProject: (
+    sampleId: number,
+    payload: { project_id: number; auto_georeference?: boolean; auto_run?: boolean }
+  ) =>
+    apiFetch<any>(`/training/samples/${sampleId}/import-to-project`, {
+      method: "POST",
+      headers: projectContextHeaders(payload.project_id),
+      body: JSON.stringify(payload),
+    }),
 
   downloadBlob: async (path: string, filename: string) => {
     const token = getToken();

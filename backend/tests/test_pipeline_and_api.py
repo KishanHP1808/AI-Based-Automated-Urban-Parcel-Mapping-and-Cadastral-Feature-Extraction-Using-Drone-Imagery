@@ -344,3 +344,131 @@ def test_fast_segmentation_crop_mask_stitch_compatibility():
     assert len(stitched) == 1
     assert stitched[0]["area"] == 400
     assert stitched[0]["bbox_xyxy"] == (10, 10, 30, 30)
+
+
+def test_custom_detector_hardware_detection_and_missing_fallback(tmp_path):
+    from affine import Affine
+    from core_pipeline.config import PipelineConfig, detect_hardware
+    from core_pipeline.segmentation import Segmenter
+
+    missing_det = tmp_path / "missing_detector.pth"
+    hw_none = detect_hardware("./nonexistent_sam.pth", str(missing_det))
+    assert hw_none.detector_checkpoint_exists is False
+    assert hw_none.recommended_execution_mode == "classical_watershed_fallback"
+
+    # Dummy checkpoint path triggers detector_checkpoint_exists=True and graceful fallback on invalid file
+    bad_det = tmp_path / "corrupt_detector.pth"
+    bad_det.write_bytes(b"not-a-checkpoint")
+    hw_det = detect_hardware("./nonexistent_sam.pth", str(bad_det))
+    assert hw_det.detector_checkpoint_exists is True
+    assert hw_det.recommended_execution_mode.startswith("custom_detector_")
+
+    seg = Segmenter(
+        PipelineConfig(
+            sam_checkpoint_path="./nonexistent_sam.pth",
+            detector_checkpoint_path=str(bad_det),
+            tile_size=256,
+            min_mask_area_px=200,
+        )
+    )
+    assert seg.detector_used is False
+    assert seg.execution_mode == "classical_watershed_fallback"
+    img = np.zeros((128, 128, 3), dtype=np.uint8)
+    img[20:90, 20:90] = (200, 110, 80)
+    res = seg.segment_image(img, Affine.identity())
+    assert res.execution_mode == "classical_watershed_fallback"
+
+
+def test_training_database_library_and_sample_import():
+    import io
+    from PIL import Image
+    from backend.db.database import SessionLocal
+    from backend.db.models import TrainingDataset, TrainingSample
+    from backend.main import app
+
+    with TestClient(app) as client:
+        r = client.post("/api/auth/login-json", json={"email": "analyst@mitvtu.edu.in", "password": "cadastral2026"})
+        assert r.status_code == 200
+        headers = {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+        # Seed one sample directly into TrainingDataset / TrainingSample
+        buf_img = io.BytesIO()
+        Image.new("RGB", (256, 256), color=(140, 120, 110)).save(buf_img, format="JPEG")
+        buf_msk = io.BytesIO()
+        Image.new("L", (256, 256), color=1).save(buf_msk, format="PNG")
+
+        db = SessionLocal()
+        try:
+            ds = TrainingDataset(
+                slug="unit_test_udd_ds",
+                name="Unit Test DB Drone Dataset",
+                description="Unit test dataset",
+                dataset_type="semantic_segmentation",
+                total_samples=1,
+                train_count=1,
+                val_count=0,
+                total_annotations=1,
+                class_schema_json={"classes": ["building"]},
+                summary_json={},
+            )
+            db.add(ds)
+            db.commit()
+            db.refresh(ds)
+
+            samp = TrainingSample(
+                dataset_id=ds.id,
+                sample_code="UNIT-0001",
+                source_group="udd6",
+                split="train",
+                filename="unit_sample.jpg",
+                mime_type="image/jpeg",
+                width_px=256,
+                height_px=256,
+                annotation_format="udd_mask_png",
+                annotation_filename="unit_sample.png",
+                annotation_raw="{}",
+                annotations_json=[{"label": "building", "xmin": 30, "ymin": 30, "xmax": 180, "ymax": 180}],
+                box_count=1,
+                label_summary_json={"building": 100.0},
+                image_bytes=buf_img.getvalue(),
+                mask_bytes=buf_msk.getvalue(),
+            )
+            db.add(samp)
+            db.commit()
+            db.refresh(samp)
+            ds_id, samp_id = ds.id, samp.id
+        finally:
+            db.close()
+
+        r_ds = client.get("/api/training/datasets", headers=headers)
+        assert r_ds.status_code == 200
+        assert any(d["slug"] == "unit_test_udd_ds" for d in r_ds.json()["datasets"])
+
+        r_list = client.get(f"/api/training/datasets/{ds_id}/samples", headers=headers)
+        assert r_list.status_code == 200
+        assert r_list.json()["total"] == 1
+        assert r_list.json()["items"][0]["sample_code"] == "UNIT-0001"
+
+        assert client.get(f"/api/training/samples/{samp_id}/image?overlay=true", headers=headers).status_code == 200
+        assert client.get(f"/api/training/samples/{samp_id}/mask", headers=headers).status_code == 200
+        r_ann = client.get(f"/api/training/samples/{samp_id}/annotation", headers=headers)
+        assert r_ann.status_code == 200
+        assert r_ann.json()["box_count"] == 1
+
+        r_proj = client.post(
+            "/api/projects",
+            json={"name": "DB Import Test Project", "study_area": "Block DB", "location": "Mysuru", "target_crs": "EPSG:32643"},
+            headers=headers,
+        )
+        assert r_proj.status_code == 200
+        pid = r_proj.json()["id"]
+
+        r_imp = client.post(
+            f"/api/training/samples/{samp_id}/import-to-project",
+            json={"project_id": pid, "auto_georeference": True, "auto_run": False},
+            headers=headers,
+        )
+        assert r_imp.status_code == 200
+        assert r_imp.json()["imported"] is True
+        assert r_imp.json()["dataset"]["georeferenced"] is True
+        assert client.delete(f"/api/projects/{pid}", headers=headers).status_code == 200

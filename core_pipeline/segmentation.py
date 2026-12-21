@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -33,19 +34,73 @@ class SegmentationResult:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
+@lru_cache(maxsize=2)
+def _load_custom_detector(ckpt_path: str, device_str: str):
+    """Load and cache custom Faster R-CNN drone building detector for fast repeated inference."""
+    import torch
+    from torchvision.models.detection import fasterrcnn_mobilenet_v3_large_fpn, fasterrcnn_resnet50_fpn_v2
+    from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
+
+    resolved = str(Path(ckpt_path).resolve())
+    device = torch.device(device_str)
+    ckpt = torch.load(resolved, map_location=device, weights_only=False)
+    arch = ckpt.get("arch", "fasterrcnn_resnet50_fpn_v2")
+    num_classes = int(ckpt.get("num_classes", 2))
+
+    if arch == "fasterrcnn_mobilenet_v3_large_fpn":
+        model = fasterrcnn_mobilenet_v3_large_fpn(
+            weights=None, weights_backbone=None, box_detections_per_img=150
+        )
+    else:
+        model = fasterrcnn_resnet50_fpn_v2(
+            weights=None, weights_backbone=None, box_detections_per_img=150
+        )
+    in_features = model.roi_heads.box_predictor.cls_score.in_features
+    model.roi_heads.box_predictor = FastRCNNPredictor(in_features, num_classes=num_classes)
+    model.load_state_dict(ckpt["state_dict"])
+    model.to(device)
+    model.eval()
+    return model, device
+
+
 class Segmenter:
-    """Unified segmenter supporting SAM ViT-B (automatic + promptable) and honest fallback."""
+    """Unified segmenter supporting SAM ViT-B, trained custom detector, and honest fallback."""
 
     def __init__(self, config: PipelineConfig):
         self.config = config
-        self.hw = detect_hardware(config.sam_checkpoint_path)
+        self.hw = detect_hardware(config.sam_checkpoint_path, config.detector_checkpoint_path)
         self._sam_model = None
         self._auto_generator = None
         self._predictor = None
+        self._detector_model = None
+        self._detector_device = None
         self.execution_mode = "classical_watershed_fallback"
         self.sam_used = False
+        self.detector_used = False
         self.fallback_reason: Optional[str] = None
         self._init_backend()
+
+    def _try_init_custom_detector(self) -> bool:
+        det_ckpt = self.config.detector_checkpoint_path
+        if not det_ckpt or not Path(det_ckpt).is_file():
+            return False
+        try:
+            model, device = _load_custom_detector(str(det_ckpt), self.hw.device)
+            self._detector_model = model
+            self._detector_device = device
+            self.detector_used = True
+            if device.type == "cuda":
+                self.execution_mode = "custom_detector_cuda"
+            elif device.type == "mps":
+                self.execution_mode = "custom_detector_mps"
+            else:
+                self.execution_mode = "custom_detector_cpu"
+            self.fallback_reason = None
+            return True
+        except Exception as exc:
+            logger.warning("Failed to load custom building detector (%s); falling back.", exc)
+            self.detector_used = False
+            return False
 
     def _init_backend(self) -> None:
         if self.config.sam_model_type == "classical_fallback":
@@ -53,6 +108,8 @@ class Segmenter:
             return
 
         if not self.hw.sam_package_installed:
+            if self._try_init_custom_detector():
+                return
             self.fallback_reason = (
                 "segment_anything package not installed; using classical watershed+Felzenszwalb fallback."
             )
@@ -61,6 +118,8 @@ class Segmenter:
 
         ckpt = self.config.sam_checkpoint_path
         if not ckpt or not Path(ckpt).is_file():
+            if self._try_init_custom_detector():
+                return
             self.fallback_reason = (
                 f"SAM checkpoint not found at '{ckpt}'; using classical watershed+Felzenszwalb fallback. "
                 "Download sam_vit_b_01ec64.pth to enable SAM ViT-B."
@@ -98,6 +157,8 @@ class Segmenter:
                 self.fallback_reason = "No CUDA/MPS GPU detected; running SAM ViT-B on CPU."
         except Exception as exc:
             self.sam_used = False
+            if self._try_init_custom_detector():
+                return
             self.execution_mode = "classical_watershed_fallback"
             self.fallback_reason = f"Failed to initialize SAM ViT-B ({exc}); using classical fallback."
             logger.exception(self.fallback_reason)
@@ -189,13 +250,98 @@ class Segmenter:
                 )
         return results
 
+    def _segment_image_detector(self, rgb: np.ndarray) -> List[Dict[str, Any]]:
+        """Run fast single-pass inference using the trained Faster R-CNN drone building detector."""
+        import torch
+        from torchvision.ops import nms
+
+        h, w = rgb.shape[:2]
+        max_dim = max(h, w)
+        scale = 1.0
+        det_rgb = rgb
+        if max_dim > 1500:
+            scale = 1400.0 / float(max_dim)
+            det_rgb = cv2.resize(
+                rgb,
+                (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                interpolation=cv2.INTER_AREA,
+            )
+
+        img_t = torch.from_numpy(np.ascontiguousarray(det_rgb.transpose(2, 0, 1))).float().div(255.0).to(self._detector_device)
+        with torch.inference_mode():
+            if self._detector_device.type == "cuda" and self.config.use_fp16:
+                with torch.amp.autocast("cuda", dtype=torch.float16):
+                    pred = self._detector_model([img_t])[0]
+            else:
+                pred = self._detector_model([img_t])[0]
+
+        boxes = pred["boxes"]
+        scores = pred["scores"]
+        keep = scores >= float(self.config.detector_score_thresh)
+        boxes = boxes[keep]
+        scores = scores[keep]
+        if len(boxes) == 0:
+            return []
+
+        nms_idx = nms(boxes, scores, float(self.config.detector_nms_iou))
+        boxes_np = boxes[nms_idx].detach().cpu().numpy()
+        if scale != 1.0:
+            boxes_np = boxes_np / scale
+        scores_np = scores[nms_idx].detach().cpu().numpy()
+
+        results: List[Dict[str, Any]] = []
+        min_area = self.config.min_mask_area_px
+        max_area = int(0.90 * h * w)
+        for box, sc in zip(boxes_np, scores_np):
+            x0 = max(0, min(w - 1, int(round(box[0]))))
+            y0 = max(0, min(h - 1, int(round(box[1]))))
+            x1 = max(x0 + 1, min(w, int(round(box[2]))))
+            y1 = max(y0 + 1, min(h, int(round(box[3]))))
+            area = int((x1 - x0) * (y1 - y0))
+            if area < min_area or area > max_area:
+                continue
+            crop_mask = np.ones((y1 - y0, x1 - x0), dtype=bool)
+            results.append(
+                {
+                    "bbox_xyxy": (x0, y0, x1, y1),
+                    "crop_mask": crop_mask,
+                    "area": area,
+                    "score": float(sc),
+                    "source": self.execution_mode,
+                }
+            )
+        return results
+
     def segment_image(
         self,
         rgb: np.ndarray,
         transform: Any,
+        raw_rgb: Optional[np.ndarray] = None,
     ) -> SegmentationResult:
-        """Run overlapping tiled segmentation and stitch across tile seams."""
+        """Run overlapping tiled segmentation (or fast trained detector) and stitch across seams."""
         h, w = rgb.shape[:2]
+
+        if self.detector_used and self._detector_model is not None and not self.sam_used:
+            det_input = raw_rgb if raw_rgb is not None else rgb
+            det_masks = self._segment_image_detector(det_input)
+            if det_masks:
+                return SegmentationResult(
+                    masks=det_masks,
+                    execution_mode=self.execution_mode,
+                    sam_used=False,
+                    fallback_reason=None,
+                    tile_count=1,
+                    raw_mask_count=len(det_masks),
+                    filtered_mask_count=len(det_masks),
+                    metadata={
+                        "hardware": self.hw.model_dump(),
+                        "detector_checkpoint": self.config.detector_checkpoint_path,
+                    },
+                )
+            # Graceful fallback if detector yields 0 buildings (e.g. out-of-distribution synthetic tile)
+            self.execution_mode = "classical_watershed_fallback"
+            self.fallback_reason = "Custom detector returned 0 buildings; fell back to classical segmentation."
+
         tiles: List[TileSpec] = generate_tiles(
             height=h,
             width=w,

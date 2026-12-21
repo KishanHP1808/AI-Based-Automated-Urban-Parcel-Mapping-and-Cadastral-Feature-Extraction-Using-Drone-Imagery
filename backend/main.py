@@ -13,7 +13,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from sqlalchemy import text
 
-from .api import auth, datasets, experiments_reports, integrations, jobs, map_edits, projects
+from .api import auth, datasets, experiments_reports, integrations, jobs, map_edits, projects, training_db
 from .db.database import IS_POSTGRES, SessionLocal, engine, init_db
 from .services.auth_service import ensure_seed_user
 from .services.integrations_service import close_async_http_client, get_all_integrations_status
@@ -43,6 +43,23 @@ async def lifespan(app: FastAPI):
         logger.warning("Configuration warning: %s", warn)
     for err in status_report.get("errors", []):
         logger.warning("Integration configuration issue: %s", err)
+
+    # Warm-load custom trained drone models in live server mode for instant first inference
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        try:
+            from core_pipeline.config import detect_hardware
+            from core_pipeline.segmentation import _load_custom_detector
+            from core_pipeline.classification import SegmentClassifier
+
+            if Path(settings.DRONE_DETECTOR_PATH).is_file():
+                hw = detect_hardware(settings.SAM_CHECKPOINT_PATH, settings.DRONE_DETECTOR_PATH)
+                _load_custom_detector(settings.DRONE_DETECTOR_PATH, hw.device)
+                logger.info("Preloaded custom drone detector on device=%s", hw.device)
+            if Path(settings.RF_MODEL_PATH).is_file():
+                SegmentClassifier(model_path=settings.RF_MODEL_PATH)
+                logger.info("Preloaded custom Random Forest artifact %s", settings.RF_MODEL_PATH)
+        except Exception as exc:
+            logger.warning("Skipping custom model warmup: %s", exc)
 
     yield
     await close_async_http_client()
@@ -81,6 +98,7 @@ app.include_router(jobs.router)
 app.include_router(map_edits.router)
 app.include_router(experiments_reports.router)
 app.include_router(integrations.router)
+app.include_router(training_db.router)
 
 
 @app.get("/health")

@@ -2,6 +2,7 @@ import React, { Component, lazy, Suspense, useEffect, useRef, useState } from "r
 import {
   Activity,
   BarChart3,
+  BrainCircuit,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
@@ -34,6 +35,7 @@ const Pipeline = lazy(() => import("./pages/Pipeline").then((m) => ({ default: m
 const Projects = lazy(() => import("./pages/Projects").then((m) => ({ default: m.Projects })));
 const Reports = lazy(() => import("./pages/Reports").then((m) => ({ default: m.Reports })));
 const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
+const Training = lazy(() => import("./pages/Training").then((m) => ({ default: m.Training })));
 const Upload = lazy(() => import("./pages/Upload").then((m) => ({ default: m.Upload })));
 const ApplicationTracker = lazy(() =>
   import("./components/ApplicationTracker").then((m) => ({ default: m.ApplicationTracker }))
@@ -108,6 +110,7 @@ const NAV_ITEMS = [
   { id: "pipeline", label: "Pipeline Runner", icon: Activity },
   { id: "analysis", label: "Quality & Time Saved", icon: BarChart3 },
   { id: "experiments", label: "Evaluation & Ablation", icon: FlaskConical },
+  { id: "training", label: "Trained DB & Models", icon: BrainCircuit },
   { id: "reports", label: "Exports & Reports", icon: FileText },
   { id: "tracker", label: "Application Tracker", icon: ClipboardList },
   { id: "settings", label: "Settings", icon: SettingsIcon },
@@ -1020,6 +1023,14 @@ export function App() {
                 {tab === "analysis" && <Analysis activeRun={activeRun} />}
                 {tab === "experiments" && (
                   <Experiments activeProject={activeProject} activeRun={activeRun} />
+                )}
+                {tab === "training" && (
+                  <Training
+                    activeProject={activeProject}
+                    onSelectRun={setActiveRun}
+                    onNavigate={handleSelectNav}
+                    onRefreshProjects={refreshProjects}
+                  />
                 )}
                 {tab === "reports" && <Reports activeRun={activeRun} />}
                 {tab === "tracker" && (

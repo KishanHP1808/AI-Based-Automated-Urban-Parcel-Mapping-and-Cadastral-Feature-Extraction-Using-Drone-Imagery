@@ -70,7 +70,7 @@ def run_full_pipeline(
 
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
-    hw = detect_hardware(cfg.sam_checkpoint_path)
+    hw = detect_hardware(cfg.sam_checkpoint_path, cfg.detector_checkpoint_path)
 
     def _emit(stage: str, pct: int, msg: str, payload: Optional[Dict[str, Any]] = None) -> None:
         if stage_callback:
@@ -130,9 +130,9 @@ def run_full_pipeline(
     # ------------------------------------------------------------------
     # MODULE 2: Segmentation, RF Classification & Clean Vectorization
     # ------------------------------------------------------------------
-    _emit("segmentation", 30, "Running tiled segmentation (SAM ViT-B or honest CPU fallback)...")
+    _emit("segmentation", 30, "Running segmentation (SAM ViT-B, trained detector, or classical fallback)...")
     segmenter = Segmenter(cfg)
-    seg_res = segmenter.segment_image(enh["enhanced_rgb"], transform)
+    seg_res = segmenter.segment_image(enh["enhanced_rgb"], transform, raw_rgb=rgb)
 
     _emit("classification", 48, "Extracting spectral/texture/geometric features & running Random Forest...")
     px_size_m = float(abs(transform.a))
