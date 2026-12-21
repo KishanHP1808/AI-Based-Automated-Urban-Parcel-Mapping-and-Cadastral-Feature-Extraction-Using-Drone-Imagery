@@ -94,6 +94,17 @@ pytest -v backend/tests/test_pipeline_and_api.py
 
 
 
+
+## Contributors
+
+- [Manoj Gowda V A](https://github.com/Manojgowda12) — Contributor documentation and team Git collaboration workflow.
+
+## Contributing
+
+Project teammates and external contributors are welcome to improve the platform. Please work on a separate feature branch, test your changes, and submit a pull request targeting \`main\` instead of pushing directly to the default branch.
+
+**Start here:** [Read the Contributor Guide](CONTRIBUTING.md) for repository setup, branch naming, commit and push commands, pull-request instructions, testing expectations, and project-specific data and AI/GIS guidelines.
+
 ---
 
 ## Documentation
